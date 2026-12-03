@@ -1331,38 +1331,7 @@ html, body {
 .muted { color: var(--text-secondary); margin: 3px 0 0; }
 .small { font-size: 12px; }
 
-/* Bridge & Footer & Toasts */
-.bridge-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  background: var(--bg-primary);
-  border: 1px solid var(--border-subtle);
-}
-
-.standalone-footer {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-  padding: 4px 2px;
-}
-
-.status-pill-mini {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: var(--ok-bg);
-  color: var(--ok);
-  font-size: 11px;
-  font-weight: 600;
-}
-
+/* Toasts & Errors */
 .inline-error {
   background: var(--danger-bg);
   color: var(--danger);

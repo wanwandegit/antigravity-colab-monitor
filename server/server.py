@@ -9,7 +9,7 @@ from datetime import date, datetime, timedelta, timezone
 from importlib import resources
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import urljoin
 
 import keyring
 import requests
@@ -857,18 +857,6 @@ def _collect_colab_cloud(
     }, auto_notice
 
 
-def _bridge_sessions_dir() -> Path:
-    if sys.platform == "win32":
-        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser(
-            "~/AppData/Local"
-        )
-        return Path(base) / "jupyter-agent-bridge" / "sessions"
-    if sys.platform == "darwin":
-        return Path.home() / "Library" / "Caches" / "jupyter-agent-bridge" / "sessions"
-    xdg = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
-    return Path(xdg) / "jupyter-agent-bridge" / "sessions"
-
-
 def _parse_iso_timestamp(ts: Optional[str]) -> Optional[datetime]:
     if not ts:
         return None
@@ -878,135 +866,23 @@ def _parse_iso_timestamp(ts: Optional[str]) -> Optional[datetime]:
         return None
 
 
-def _short_notebook_name(uri: str) -> str:
-    try:
-        parsed = urlparse(uri)
-        path = unquote(parsed.path or uri)
-        name = Path(path).name
-        return name or uri
-    except Exception:
-        return uri
-
-
-def _query_bridge_notebooks(bridge_url: str, auth_token: str) -> list[dict[str, Any]]:
-    parsed = urlparse(bridge_url)
-    if parsed.hostname not in ("127.0.0.1", "localhost"):
-        return []
-    rpc_url = (
-        bridge_url.rstrip("/")
-        if bridge_url.rstrip("/").endswith("/rpc")
-        else bridge_url.rstrip("/") + "/rpc"
-    )
-    resp = requests.post(
-        rpc_url,
-        headers={
-            "Authorization": f"Bearer {auth_token}",
-            "Content-Type": "application/json",
-        },
-        json={
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "notebook.list_open",
-            "params": {},
-        },
-        timeout=2.0,
-    )
-    if not resp.ok:
-        return []
-    payload = resp.json()
-    raw_list = payload.get("result") or []
-    notebooks: list[dict[str, Any]] = []
-    for item in raw_list:
-        uri = item.get("notebook_uri") or ""
-        kernel = item.get("kernel") or {}
-        notebooks.append(
-            {
-                "uri": uri,
-                "name": _short_notebook_name(uri),
-                "active": bool(item.get("active_editor")),
-                "dirty": bool(item.get("dirty")),
-                "kernel_label": kernel.get("kernel_label") or "未选择内核",
-                "kernel_state": kernel.get("state") or "unknown",
-            }
-        )
-    return notebooks
-
-
-def _collect_vscode_bridge() -> dict[str, Any]:
-    sessions_dir = _bridge_sessions_dir()
-    if not sessions_dir.exists():
-        return {"online": False, "sessions": [], "notebooks": []}
-
-    now = datetime.now(timezone.utc)
-    sessions_out: list[dict[str, Any]] = []
-    notebooks_out: list[dict[str, Any]] = []
-    any_online = False
-
-    for file_path in sorted(sessions_dir.glob("*.json")):
-        try:
-            data = json.loads(file_path.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-
-        last_seen = _parse_iso_timestamp(data.get("last_seen_at"))
-        age_sec = (
-            max(0, int((now - last_seen).total_seconds()))
-            if last_seen is not None
-            else 9999
-        )
-        is_online = age_sec <= 20
-        if is_online:
-            any_online = True
-
-        bridge_url = data.get("bridge_url") or ""
-        auth_token = data.get("auth_token") or ""
-        session_notebooks: list[dict[str, Any]] = []
-        if is_online and bridge_url and auth_token:
-            try:
-                session_notebooks = _query_bridge_notebooks(bridge_url, auth_token)
-                notebooks_out.extend(session_notebooks)
-            except Exception as exc:
-                logger.debug("Bridge RPC query failed: %s", exc)
-
-        sessions_out.append(
-            {
-                "session_id": data.get("session_id"),
-                "window_title": data.get("window_title") or "VS Code",
-                "pid": data.get("pid"),
-                "online": is_online,
-                "age_seconds": age_sec,
-                "notebook_count": len(session_notebooks),
-            }
-        )
-
-    sessions_out.sort(key=lambda s: (not s["online"], s["age_seconds"]))
-    return {
-        "online": any_online,
-        "sessions": sessions_out,
-        "notebooks": notebooks_out,
-    }
-
-
 def _collect_snapshot(
     notice: Optional[str] = None, force_pricing_refresh: bool = False
 ) -> dict[str, Any]:
     cloud, auto_notice = _collect_colab_cloud(
         force_pricing_refresh=force_pricing_refresh
     )
-    bridge = _collect_vscode_bridge()
     final_notice = notice or auto_notice
     return {
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "cloud": cloud,
-        "bridge": bridge,
         "notice": final_notice,
     }
 
 
 def _format_summary(snapshot: dict[str, Any]) -> str:
     cloud = snapshot["cloud"]
-    bridge = snapshot["bridge"]
-    lines: list[str] = ["Colab Monitor Status (Standalone Direct Mode — No VS Code Required):"]
+    lines: list[str] = ["Colab Monitor Status:"]
     if cloud["authenticated"]:
         email = cloud.get("email") or "已登录"
         lines.append(f"- Google Account: {email}")
@@ -1071,14 +947,6 @@ def _format_summary(snapshot: dict[str, Any]) -> str:
             "- Google Account: Not signed in yet (open Colab Monitor panel to sign in with Google OAuth)."
         )
 
-    if bridge["online"]:
-        lines.append(
-            f"- Optional VS Code Bridge: Online ({len(bridge['notebooks'])} open notebook(s))"
-        )
-        for nb in bridge["notebooks"]:
-            lines.append(
-                f"  - {nb['name']} | Kernel: {nb['kernel_label']} ({nb['kernel_state']})"
-            )
     if snapshot.get("notice"):
         lines.append(f"- Notice: {snapshot['notice']}")
     return "\n".join(lines)

@@ -8,6 +8,27 @@ Manage Compute Units, auto-provision CPU/GPU/TPU runtimes on demand, execute Pyt
 
 ---
 
+## Screenshots / 界面预览
+
+<table>
+  <tr>
+    <td align="center" width="34%">
+      <img src="assets/screenshots/overview.png" alt="Overview, Per-Model Billing & Live GPU Telemetry" width="100%" /><br />
+      <sub><b>Overview · Per-Model Billing & Live GPU Telemetry</b><br />算力余额、90 天过期提醒、各机型计费与实时显存/内存/磁盘</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="assets/screenshots/create-runtime.png" alt="Configurable Runtime Creation Drawer" width="100%" /><br />
+      <sub><b>Configurable Runtime Creation</b><br />硬件显存/费率预览、高内存与高级启动配置</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="assets/screenshots/direct-console.png" alt="Built-in Direct Code Console" width="100%" /><br />
+      <sub><b>Built-in Direct Console</b><br />面板直连云端内核执行 Python / Shell</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## Key Features
 
 - **Zero-VS-Code Direct Connection**: Speaks directly to Google Colab's backend assignment API, Jupyter Kernel WebSocket, and Contents REST API via [`google-colab-cli`](https://pypi.org/project/google-colab-cli/).

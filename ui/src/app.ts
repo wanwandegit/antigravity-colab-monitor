@@ -104,24 +104,6 @@ interface AssignmentItem {
   rate_source?: "live" | "remote" | "bundled" | "unknown";
 }
 
-interface BridgeSession {
-  session_id: string;
-  window_title: string;
-  pid: number | null;
-  online: boolean;
-  age_seconds: number;
-  notebook_count: number;
-}
-
-interface BridgeNotebook {
-  uri: string;
-  name: string;
-  active: boolean;
-  dirty: boolean;
-  kernel_label: string;
-  kernel_state: string;
-}
-
 interface Snapshot {
   updated_at: string;
   cloud: {
@@ -137,11 +119,6 @@ interface Snapshot {
     hardware_catalog?: Record<string, HardwareSpecRef>;
     pricing_meta?: PricingMeta;
     assignments: AssignmentItem[];
-  };
-  bridge: {
-    online: boolean;
-    sessions: BridgeSession[];
-    notebooks: BridgeNotebook[];
   };
   notice?: string | null;
 }
@@ -163,7 +140,7 @@ interface ExecResult {
 }
 
 const POLL_INTERVAL_MS = 15000;
-const app = new App({ name: "Colab Monitor", version: "0.3.4" }, {});
+const app = new App({ name: "Colab Monitor", version: "0.3.5" }, {});
 
 let currentSnapshot: Snapshot | null = null;
 let activeTab: "overview" | "console" = "overview";
@@ -431,7 +408,7 @@ function syncConsoleTarget(snap: Snapshot) {
 
 function applySnapshotFromResult(result: any, silent = false) {
   const sc = result?.structuredContent;
-  const snap = sc?.snapshot || (sc?.cloud && sc?.bridge ? sc : null);
+  const snap = sc?.snapshot || (sc?.cloud ? sc : null);
   if (!snap) return;
 
   currentSnapshot = snap as Snapshot;
@@ -904,15 +881,15 @@ function renderOnboarding(): string {
         <div>
           <div class="card-title">连接 Google Colab 账号</div>
           <p class="muted small">
-            授权后即可在 Antigravity 内<strong>完全脱离 VS Code</strong>，按需配置并创建云端 GPU/CPU 实例、查看实时显存/内存参数、直连内核运行代码与 Notebook。
+            授权后即可在 Antigravity 内直接按需配置并创建云端 GPU/CPU 实例、查看实时显存与内存参数、运行代码与 Notebook，并追踪计算单元消耗与过期时间。
           </p>
         </div>
       </div>
 
       <div class="feature-grid">
-        <div class="feature-chip"><strong>免 VS Code 直连</strong><span>WebSocket 直连云端内核</span></div>
+        <div class="feature-chip"><strong>云端内核直连</strong><span>WebSocket 直连执行代码与 Notebook</span></div>
         <div class="feature-chip"><strong>硬件参数可视</strong><span>显存 / 内存 / 磁盘实时检测</span></div>
-        <div class="feature-chip"><strong>算力成本防漏</strong><span>余额、速率与一键停机</span></div>
+        <div class="feature-chip"><strong>算力与费率监控</strong><span>余额、过期提醒与一键停机</span></div>
       </div>
 
       <div class="auth-steps">
@@ -1662,8 +1639,6 @@ function renderOverviewTab(snap: Snapshot): string {
       ${createFormHtml}
       ${runtimesHtml}
     </section>
-
-    ${renderBridgeSection(snap)}
   `;
 }
 
@@ -1787,65 +1762,6 @@ function renderConsoleTab(snap: Snapshot): string {
       </div>
 
       ${renderConsoleOutput()}
-    </section>
-  `;
-}
-
-function renderBridgeSection(snap: Snapshot): string {
-  const { bridge } = snap;
-  if (!bridge.online) {
-    return `
-      <footer class="standalone-footer">
-        <span class="status-pill-mini">${ICONS.bolt} 独立直连模式</span>
-        <span class="tiny-label">无需打开 VS Code，直接通过 Antigravity 或控制台即可驱动 Colab</span>
-      </footer>
-    `;
-  }
-
-  const activeSessions = bridge.sessions.filter((s) => s.online);
-  const notebooksHtml =
-    bridge.notebooks.length === 0
-      ? `<div class="empty-desc">VS Code 已连接，当前没有打开的 .ipynb Notebook</div>`
-      : `<div class="list">
-          ${bridge.notebooks
-            .map((nb) => {
-              const stateCls =
-                nb.kernel_state === "idle"
-                  ? "pill-ok"
-                  : nb.kernel_state === "busy"
-                  ? "pill-warn"
-                  : "pill-muted";
-              return `
-                <div class="bridge-row">
-                  <div class="item-main">
-                    <div class="item-top">
-                      <span class="item-title">${escapeHtml(nb.name)}</span>
-                      ${nb.active ? `<span class="tag">活动</span>` : ""}
-                      ${nb.dirty ? `<span class="tag">未保存</span>` : ""}
-                    </div>
-                    <div class="tiny-label">内核: ${escapeHtml(nb.kernel_label)}</div>
-                  </div>
-                  <span class="pill ${stateCls}">${escapeHtml(nb.kernel_state)}</span>
-                </div>
-              `;
-            })
-            .join("")}
-        </div>`;
-
-  const sessionMeta = activeSessions
-    .map((s) => `${escapeHtml(s.window_title)} · ${s.age_seconds}s 前`)
-    .join(" / ");
-
-  return `
-    <section class="card">
-      <div class="card-head">
-        <div>
-          <div class="card-title">VS Code Bridge（可选）</div>
-          ${sessionMeta ? `<div class="tiny-label">${sessionMeta}</div>` : ""}
-        </div>
-        <span class="pill pill-ok">在线</span>
-      </div>
-      ${notebooksHtml}
     </section>
   `;
 }
