@@ -5,6 +5,7 @@ __pycache__/
 server/.venv/
 .venv/
 *.egg-info/
+.pytest_cache/
 
 # Node / UI build deps (ui/dist/dashboard.html is intentionally committed for zero-build install)
 ui/node_modules/

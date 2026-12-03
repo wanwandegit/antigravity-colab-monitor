@@ -1,0 +1,73 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  server-test:
+    name: Python Server Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Install dependencies (including dev)
+        working-directory: server
+        run: uv sync --extra dev
+
+      - name: Syntax check all Python modules
+        working-directory: server
+        run: uv run python -m py_compile *.py tests/*.py
+
+      - name: Run pytest suite
+        working-directory: server
+        run: uv run pytest -v
+
+  ui-build:
+    name: UI Bundle & Manifest Check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Install UI dependencies
+        working-directory: ui
+        run: npm ci
+
+      - name: Build single-file dashboard bundle
+        working-directory: ui
+        run: npm run build
+
+      - name: Verify bundle & version alignment across manifests
+        run: |
+          python3 - <<'PY'
+          import json, tomllib
+          from pathlib import Path
+
+          html = Path("ui/dist/dashboard.html").read_text(encoding="utf-8")
+          assert "<!DOCTYPE html>" in html and "<style>" in html and "<script type=\"module\">" in html
+          assert "{{CSS}}" not in html and "{{JS}}" not in html
+
+          v_plugin = json.loads(Path("plugin.json").read_text(encoding="utf-8"))["version"]
+          v_py = tomllib.loads(Path("server/pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+          v_ui = json.loads(Path("ui/package.json").read_text(encoding="utf-8"))["version"]
+          assert v_plugin == v_py == v_ui, f"Version mismatch: plugin={v_plugin}, py={v_py}, ui={v_ui}"
+          print(f"Manifests aligned at v{v_plugin}; dashboard.html = {len(html)} bytes")
+          PY
