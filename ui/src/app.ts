@@ -41,11 +41,29 @@ interface RenewalInfo {
 }
 
 interface HardwareSpecRef {
+  category?: "cpu" | "gpu" | "tpu";
   vram: string;
   ram_standard: string;
   ram_high_mem: string | null;
   supports_high_mem: boolean;
+  rate_standard?: number | null;
+  rate_high_mem?: number | null;
+  rate_standard_source?: "live" | "remote" | "bundled" | "unknown";
+  rate_high_mem_source?: "live" | "remote" | "bundled" | "unknown";
+  rate_observed_at?: string | null;
+  eligible?: boolean;
   note: string;
+}
+
+interface PricingMeta {
+  source: "remote" | "bundled";
+  catalog_updated_at?: string | null;
+  last_synced_at?: string | null;
+  models_synced_at?: string | null;
+  auto_refresh_hours?: number;
+  usd_per_cu_approx?: number;
+  observed_count?: number;
+  sync_error?: string | null;
 }
 
 interface RuntimeSpecs {
@@ -82,6 +100,8 @@ interface AssignmentItem {
   last_execution?: string | null;
   specs?: RuntimeSpecs | null;
   estimated_specs?: HardwareSpecRef | null;
+  rate_hourly?: number | null;
+  rate_source?: "live" | "remote" | "bundled" | "unknown";
 }
 
 interface BridgeSession {
@@ -115,6 +135,7 @@ interface Snapshot {
     eligible_tpus: string[];
     renewal: RenewalInfo;
     hardware_catalog?: Record<string, HardwareSpecRef>;
+    pricing_meta?: PricingMeta;
     assignments: AssignmentItem[];
   };
   bridge: {
@@ -142,11 +163,12 @@ interface ExecResult {
 }
 
 const POLL_INTERVAL_MS = 15000;
-const app = new App({ name: "Colab Monitor", version: "0.3.3" }, {});
+const app = new App({ name: "Colab Monitor", version: "0.3.4" }, {});
 
 let currentSnapshot: Snapshot | null = null;
 let activeTab: "overview" | "console" = "overview";
 let isRefreshing = false;
+let isRefreshingPricing = false;
 let autoRefresh = true;
 let pollTimer: number | null = null;
 
@@ -790,21 +812,73 @@ async function handleSaveBillingDay(dayValue: number, monthlyGrant = 0) {
   }
 }
 
+async function refreshPricingNow() {
+  if (isRefreshingPricing) return;
+  isRefreshingPricing = true;
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: "refresh_colab_pricing",
+      arguments: {},
+    });
+    if (res.isError) {
+      showToast("刷新机型与费率失败，请稍后重试", "error");
+    } else {
+      applySnapshotFromResult(res, false);
+    }
+  } catch (err: any) {
+    showToast(`刷新机型与费率失败: ${err?.message || err}`, "error");
+  } finally {
+    isRefreshingPricing = false;
+    render();
+  }
+}
+
+function formatModelRate(
+  ref: HardwareSpecRef,
+  highMem = false
+): { text: string; rate: number | null; isLive: boolean } {
+  const useHm = highMem && ref.supports_high_mem && ref.rate_high_mem != null;
+  const rate = useHm ? ref.rate_high_mem ?? null : ref.rate_standard ?? null;
+  const src = useHm ? ref.rate_high_mem_source : ref.rate_standard_source;
+  const isLive = src === "live";
+  if (rate === null || rate === undefined) {
+    return { text: "待实测", rate: null, isLive: false };
+  }
+  const prefix = isLive ? "" : "~";
+  return { text: `${prefix}${rate.toFixed(2)} CU/hr`, rate, isLive };
+}
+
 function buildHardwareOptions(
   snap: Snapshot
 ): Array<{ value: string; label: string; group: "cpu" | "gpu" | "tpu" }> {
   const opts: Array<{ value: string; label: string; group: "cpu" | "gpu" | "tpu" }> = [
     { value: "CPU", label: "CPU", group: "cpu" },
   ];
-  const gpuOrder = ["T4", "L4", "G4", "A100", "H100"];
-  const eligibleGpus = new Set(snap.cloud.eligible_gpus || []);
+  const seen = new Set<string>(["CPU"]);
+  const gpuOrder = ["T4", "L4", "A100", "G4", "H100"];
+  const eligibleGpus = (snap.cloud.eligible_gpus || []).map((g) => g.toUpperCase());
+  const eligibleGpuSet = new Set(eligibleGpus);
+
   for (const g of gpuOrder) {
-    if (eligibleGpus.size === 0 || eligibleGpus.has(g)) {
+    if ((eligibleGpuSet.size === 0 || eligibleGpuSet.has(g)) && !seen.has(g)) {
       opts.push({ value: g, label: g, group: "gpu" });
+      seen.add(g);
     }
   }
-  for (const t of snap.cloud.eligible_tpus || []) {
-    opts.push({ value: t, label: t, group: "tpu" });
+  // Dynamically include any brand-new GPU models Google Colab adds
+  for (const g of eligibleGpus) {
+    if (!seen.has(g)) {
+      opts.push({ value: g, label: g, group: "gpu" });
+      seen.add(g);
+    }
+  }
+  for (const tRaw of snap.cloud.eligible_tpus || []) {
+    const t = tRaw.toUpperCase();
+    if (!seen.has(t)) {
+      opts.push({ value: t, label: t, group: "tpu" });
+      seen.add(t);
+    }
   }
   return opts;
 }
@@ -1093,10 +1167,17 @@ function renderCreateDrawer(
   hwOpts: Array<{ value: string; label: string; group: "cpu" | "gpu" | "tpu" }>
 ): string {
   const ref = getHardwareRef(snap, createHwDraft);
+  const effectiveHm = ref.supports_high_mem && createHighMemDraft;
   const ramPreview =
-    ref.supports_high_mem && createHighMemDraft && ref.ram_high_mem
+    effectiveHm && ref.ram_high_mem
       ? `${ref.ram_high_mem} (High-RAM)`
       : `${ref.ram_standard}${ref.supports_high_mem ? " (Standard)" : " (固定规格)"}`;
+  const rateInfo = formatModelRate(ref, effectiveHm);
+  const balance = snap.cloud.usage?.balance ?? null;
+  const estHours =
+    balance !== null && rateInfo.rate !== null && rateInfo.rate > 0
+      ? `按当前余额约可用 ${(balance / rateInfo.rate).toFixed(1)}h`
+      : "";
 
   return `
     <div class="create-box">
@@ -1111,6 +1192,7 @@ function renderCreateDrawer(
             const selected = createHwDraft === o.value;
             const tierCls = hardwareBadgeClass(o.value);
             const itemRef = getHardwareRef(snap, o.value);
+            const itemRate = formatModelRate(itemRef, false);
             return `
               <button
                 type="button"
@@ -1120,7 +1202,7 @@ function renderCreateDrawer(
               >
                 <span class="hw-chip-dot ${tierCls}"></span>
                 <span class="hw-chip-name">${escapeHtml(o.label)}</span>
-                <span class="hw-chip-vram">${escapeHtml(itemRef.vram)}</span>
+                <span class="hw-chip-vram">${escapeHtml(itemRef.vram)}${itemRate.rate !== null ? ` · ${itemRate.isLive ? "" : "~"}${itemRate.rate.toFixed(2)}/hr` : ""}</span>
               </button>
             `;
           })
@@ -1131,8 +1213,12 @@ function renderCreateDrawer(
         <div class="spec-preview-metrics">
           <span><strong>显存：</strong>${escapeHtml(ref.vram)}</span>
           <span><strong>内存：</strong>${escapeHtml(ramPreview)}</span>
+          <span>
+            <strong>计费：</strong>${escapeHtml(rateInfo.text)}
+            <span class="rate-src-tag ${rateInfo.isLive ? "rate-src-live" : ""}">${rateInfo.isLive ? "实测" : "参考"}</span>
+          </span>
         </div>
-        <div class="tiny-label">${escapeHtml(ref.note)}</div>
+        <div class="tiny-label">${escapeHtml(ref.note)}${estHours ? ` · ${escapeHtml(estHours)}` : ""}</div>
       </div>
 
       <div class="create-fields">
@@ -1339,6 +1425,11 @@ function renderOverviewTab(snap: Snapshot): string {
               const targetKey = a.name || a.endpoint;
               const isCopied = copiedKey === a.endpoint;
 
+              const rtRate =
+                a.rate_hourly !== null && a.rate_hourly !== undefined
+                  ? `${a.rate_source === "live" ? "" : "~"}${a.rate_hourly.toFixed(2)} CU/hr`
+                  : null;
+
               return `
                 <div class="runtime-card ${hardwareAccentClass(a.hardware)}">
                   <div class="runtime-head">
@@ -1346,6 +1437,7 @@ function renderOverviewTab(snap: Snapshot): string {
                       <span class="hw-badge ${hardwareBadgeClass(a.hardware)}">${escapeHtml(a.hardware)}</span>
                       <span class="item-title">${escapeHtml(a.name || a.endpoint)}</span>
                       <span class="tag">${escapeHtml(a.shape)}</span>
+                      ${rtRate ? `<span class="tag">${escapeHtml(rtRate)}</span>` : ""}
                     </div>
                     <span class="pill ${kPillClass}">${escapeHtml(kLabel)}</span>
                   </div>
@@ -1408,19 +1500,77 @@ function renderOverviewTab(snap: Snapshot): string {
             .join("")}
         </div>`;
 
-  const eligibleChips =
-    cloud.eligible_gpus.length > 0 || cloud.eligible_tpus.length > 0
-      ? `<div class="eligible-row">
-          <span class="tiny-label">可用机型</span>
-          <span class="mini-chip">CPU</span>
-          ${cloud.eligible_gpus
-            .map((g) => `<span class="mini-chip">${escapeHtml(g)}</span>`)
-            .join("")}
-          ${cloud.eligible_tpus
-            .map((t) => `<span class="mini-chip mini-chip-tpu">${escapeHtml(t)}</span>`)
-            .join("")}
-        </div>`
+  const pm = cloud.pricing_meta;
+  const pricingSourceLabel =
+    pm?.source === "remote" ? "远端同步" : "内置参考";
+  const observedNote =
+    pm?.observed_count && pm.observed_count > 0
+      ? ` · ${pm.observed_count} 项实测`
       : "";
+  const syncedLabel = pm?.models_synced_at
+    ? formatLocalTime(pm.models_synced_at)
+    : formatLocalTime(snap.updated_at);
+
+  const ineligibleHtml =
+    cloud.ineligible_gpus && cloud.ineligible_gpus.length > 0
+      ? `<div class="ineligible-row tiny-label">当前套餐暂不可用：${cloud.ineligible_gpus
+          .map((g) => {
+            const r = getHardwareRef(snap, g);
+            const rt = formatModelRate(r, false);
+            return `${escapeHtml(g)}${rt.rate !== null ? ` (${rt.text})` : ""}`;
+          })
+          .join(" · ")}</div>`
+      : "";
+
+  const pricingSection = `
+    <div class="pricing-section">
+      <div class="pricing-head">
+        <div class="item-top">
+          <span class="pricing-title">可用机型与计费</span>
+          <span class="tiny-label">${escapeHtml(pricingSourceLabel)}${escapeHtml(observedNote)} · 自动刷新 (${pm?.auto_refresh_hours ?? 12}h) · ${escapeHtml(syncedLabel)}</span>
+        </div>
+        <button id="btn-refresh-pricing" class="btn btn-ghost btn-sm ${isRefreshingPricing ? "is-spinning" : ""}" ${isRefreshingPricing ? "disabled" : ""} title="立即从 Colab 与远端同步最新机型及计费速率">
+          ${ICONS.refresh}<span>${isRefreshingPricing ? "刷新中..." : "刷新机型与费率"}</span>
+        </button>
+      </div>
+      <div class="pricing-grid">
+        ${hwOpts
+          .map((o) => {
+            const ref = getHardwareRef(snap, o.value);
+            const stdInfo = formatModelRate(ref, false);
+            const hasDistinctHm =
+              ref.supports_high_mem &&
+              ref.rate_high_mem != null &&
+              ref.rate_standard != null &&
+              Math.abs(ref.rate_high_mem - ref.rate_standard) >= 0.01;
+            const rateDisplay =
+              stdInfo.rate === null
+                ? "待实测"
+                : hasDistinctHm
+                ? `${stdInfo.isLive ? "" : "~"}${stdInfo.rate.toFixed(2)} / ${ref.rate_high_mem!.toFixed(2)} CU/hr`
+                : stdInfo.text;
+            const estH =
+              balance !== null && stdInfo.rate !== null && stdInfo.rate > 0
+                ? `约 ${(balance / stdInfo.rate).toFixed(0)}h`
+                : "";
+            const isAnyLive =
+              ref.rate_standard_source === "live" || ref.rate_high_mem_source === "live";
+            return `
+              <button type="button" class="pricing-tile" data-open-create-hw="${escapeHtml(o.value)}" title="${escapeHtml(`${o.label}: ${ref.note}（点击打开新建配置）`)}">
+                <div class="pricing-tile-top">
+                  <span class="hw-badge ${hardwareBadgeClass(o.value)}">${escapeHtml(o.label)}</span>
+                  <span class="rate-src-tag ${isAnyLive ? "rate-src-live" : ""}">${isAnyLive ? "实测" : "参考"}</span>
+                </div>
+                <div class="pricing-rate">${escapeHtml(rateDisplay)}</div>
+                <div class="pricing-sub">${escapeHtml(ref.vram)}${estH ? ` · ${escapeHtml(estH)}` : ""}</div>
+              </button>
+            `;
+          })
+          .join("")}
+      </div>
+      ${ineligibleHtml}
+    </div>
+  `;
 
   const nextExp = cloud.renewal?.next_expiring || null;
   let expiryInlineHtml = "";
@@ -1491,7 +1641,7 @@ function renderOverviewTab(snap: Snapshot): string {
       </div>
 
       ${renderRenewalBar(snap)}
-      ${eligibleChips}
+      ${pricingSection}
     </section>
 
     <section class="card">
@@ -1797,6 +1947,9 @@ function bindEvents() {
 
   document.getElementById("btn-refresh")?.addEventListener("click", () => {
     void refreshNow(false);
+  });
+  document.getElementById("btn-refresh-pricing")?.addEventListener("click", () => {
+    void refreshPricingNow();
   });
   document.getElementById("btn-toggle-auto")?.addEventListener("click", () => {
     autoRefresh = !autoRefresh;

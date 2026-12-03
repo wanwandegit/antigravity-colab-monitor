@@ -64,8 +64,9 @@ That's it! Antigravity discovers `~/.gemini/config/plugins/colab-monitor` automa
 | Category | Tool | Description |
 | :--- | :--- | :--- |
 | **Monitor & UI** | `open_colab_monitor` | Open/update the interactive Colab Monitor side pane / sidebar workbench |
-| | `get_colab_status` | Query Compute Units balance, hourly burn rate, renewal countdown, eligible accelerators, and active runtimes |
-| | `set_billing_day` | Set monthly compute-unit grant day (`1–31`, or `0` to auto-detect) |
+| | `get_colab_status` | Query Compute Units balance, hourly burn rate, renewal countdown, 90-day FIFO expiry, eligible accelerators with CU/hr billing rates, and active runtimes |
+| | `refresh_colab_pricing` | Immediately refresh Colab's live model availability list and sync the latest remote per-model CU/hr pricing catalog |
+| | `set_billing_day` | Set monthly compute-unit grant day (`1–31`, or `0` to auto-detect) and optional monthly grant units (`100`/`200`/`500`) |
 | **Execution** | `run_colab_code` | Run inline Python/IPython or a local `.py` script directly on Colab (`auto_create=True`, optional `auto_stop=True`) |
 | | `run_colab_shell` | Run a bash command on the Colab VM with exact exit code, stdout, and stderr |
 | | `run_colab_notebook` | Execute a local `.ipynb` notebook cell-by-cell on Colab and write outputs back to the file |

@@ -60,6 +60,10 @@ logger = logging.getLogger("colab-monitor")
 
 PLUGIN_ROOT = SERVER_DIR.parent
 DEFAULT_HTML_PATH = PLUGIN_ROOT / "ui" / "dist" / "dashboard.html"
+BUNDLED_PRICING_PATH = PLUGIN_ROOT / "assets" / "pricing_catalog.json"
+DEFAULT_PRICING_URL = "https://raw.githubusercontent.com/wanwandegit/antigravity-colab-monitor/main/assets/pricing_catalog.json"
+PRICING_AUTO_REFRESH_TTL_SEC = 12 * 3600
+PRICING_RETRY_COOLDOWN_SEC = 10 * 60
 DEFAULT_DATA_DIR = Path.home() / ".gemini" / "antigravity" / "plugin_data" / "colab-monitor"
 APP_URI = "ui://colab-monitor/dashboard.html"
 
@@ -70,6 +74,9 @@ _auth_lock = threading.Lock()
 _pending_flow: Optional[InstalledAppFlow] = None
 _cached_email: Optional[str] = None
 _cached_token_prefix: Optional[str] = None
+_pricing_lock = threading.Lock()
+_pricing_refreshing = False
+_pricing_last_attempt_ts: float = 0.0
 
 
 def _get_data_dir() -> Path:
@@ -78,6 +85,268 @@ def _get_data_dir() -> Path:
 
 def _settings_path() -> Path:
     return _data_dir / "settings.json"
+
+
+def _pricing_cache_path() -> Path:
+    return _data_dir / "pricing_cache.json"
+
+
+def _load_bundled_pricing() -> dict[str, Any]:
+    if BUNDLED_PRICING_PATH.exists():
+        try:
+            data = json.loads(BUNDLED_PRICING_PATH.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("models"), dict):
+                return data
+        except Exception as exc:
+            logger.warning("Failed reading bundled pricing catalog: %s", exc)
+    return {
+        "schema_version": 1,
+        "updated_at": None,
+        "usd_per_cu_approx": 0.10,
+        "models": HARDWARE_CATALOG,
+    }
+
+
+def _get_pricing_url() -> Optional[str]:
+    override = os.environ.get("COLAB_MONITOR_PRICING_URL")
+    if override is not None:
+        cleaned = override.strip()
+        if not cleaned or cleaned.lower() in ("off", "none", "false", "0"):
+            return None
+        return cleaned
+    return DEFAULT_PRICING_URL
+
+
+def _fetch_remote_pricing(timeout: float = 5.0) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+    url = _get_pricing_url()
+    if not url:
+        return None, None
+    try:
+        resp = requests.get(
+            url,
+            headers={"Accept": "application/json", "User-Agent": "colab-monitor-plugin"},
+            timeout=timeout,
+        )
+        if not resp.ok:
+            return None, f"HTTP {resp.status_code}"
+        data = resp.json()
+        if not isinstance(data, dict) or not isinstance(data.get("models"), dict):
+            return None, "invalid pricing catalog schema"
+        cache_payload = {
+            "fetched_at": datetime.now(timezone.utc).isoformat(),
+            "source_url": url,
+            "catalog": data,
+        }
+        cache_path = _pricing_cache_path()
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(
+            json.dumps(cache_payload, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+        return cache_payload, None
+    except Exception as exc:
+        logger.debug("Remote pricing fetch failed: %s", exc)
+        return None, str(exc)
+
+
+def _trigger_background_pricing_refresh() -> None:
+    global _pricing_refreshing, _pricing_last_attempt_ts
+    now_ts = datetime.now(timezone.utc).timestamp()
+    with _pricing_lock:
+        if _pricing_refreshing:
+            return
+        if now_ts - _pricing_last_attempt_ts < PRICING_RETRY_COOLDOWN_SEC:
+            return
+        _pricing_refreshing = True
+        _pricing_last_attempt_ts = now_ts
+
+    def _worker() -> None:
+        global _pricing_refreshing
+        try:
+            _fetch_remote_pricing(timeout=5.0)
+        finally:
+            with _pricing_lock:
+                _pricing_refreshing = False
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+def _load_pricing_catalog(
+    force_remote: bool = False,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Return `(catalog_dict, pricing_meta)` using remote cache (12h auto-TTL) + bundled fallback."""
+    bundled = _load_bundled_pricing()
+    cache_path = _pricing_cache_path()
+    sync_error: Optional[str] = None
+
+    cached_payload: Optional[dict[str, Any]] = None
+    if cache_path.exists():
+        try:
+            raw = json.loads(cache_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and isinstance(raw.get("catalog", {}).get("models"), dict):
+                cached_payload = raw
+        except Exception:
+            cached_payload = None
+
+    if force_remote:
+        fresh, err = _fetch_remote_pricing(timeout=6.0)
+        if fresh is not None:
+            cached_payload = fresh
+        else:
+            sync_error = err
+    else:
+        stale = True
+        if cached_payload and cached_payload.get("fetched_at"):
+            dt = _parse_iso_timestamp(str(cached_payload["fetched_at"]))
+            if dt is not None:
+                age = (datetime.now(timezone.utc) - dt).total_seconds()
+                stale = age >= PRICING_AUTO_REFRESH_TTL_SEC
+        if stale and _get_pricing_url():
+            _trigger_background_pricing_refresh()
+
+    if cached_payload and isinstance(cached_payload.get("catalog"), dict):
+        remote_cat = cached_payload["catalog"]
+        # Merge bundled models as baseline so remote overrides/adds cleanly
+        merged_models = {**bundled.get("models", {}), **remote_cat.get("models", {})}
+        catalog = {**bundled, **remote_cat, "models": merged_models}
+        meta = {
+            "source": "remote",
+            "catalog_updated_at": remote_cat.get("updated_at") or bundled.get("updated_at"),
+            "last_synced_at": cached_payload.get("fetched_at"),
+            "auto_refresh_hours": int(PRICING_AUTO_REFRESH_TTL_SEC // 3600),
+            "usd_per_cu_approx": catalog.get("usd_per_cu_approx", 0.10),
+            "sync_error": sync_error,
+        }
+        return catalog, meta
+
+    meta = {
+        "source": "bundled",
+        "catalog_updated_at": bundled.get("updated_at"),
+        "last_synced_at": None,
+        "auto_refresh_hours": int(PRICING_AUTO_REFRESH_TTL_SEC // 3600),
+        "usd_per_cu_approx": bundled.get("usd_per_cu_approx", 0.10),
+        "sync_error": sync_error,
+    }
+    return bundled, meta
+
+
+def _observe_live_rate(
+    settings: dict[str, Any],
+    assignments_data: list[dict[str, Any]],
+    rate_hourly: Optional[float],
+) -> None:
+    """Auto-calibrate real CU/hr billing rate from /tun/m/ccu-info when exactly 1 runtime is active."""
+    if rate_hourly is None or len(assignments_data) != 1:
+        return
+    a = assignments_data[0]
+    hw = str(a.get("hardware") or "CPU").upper()
+    shape = str(a.get("shape") or "Standard")
+    # Fresh GPU/TPU VMs can briefly report 0.00/hr before billing starts; avoid recording bogus 0 for GPUs/TPUs
+    if rate_hourly <= 0 and hw != "CPU":
+        return
+
+    observed = dict(settings.get("observed_rates") or {})
+    key = f"{hw}:{shape}"
+    prev = observed.get(key) or {}
+    new_val = round(float(rate_hourly), 2)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    observed[key] = {
+        "rate": new_val,
+        "hardware": hw,
+        "shape": shape,
+        "observed_at": now_iso,
+    }
+    if prev.get("rate") != new_val or not prev.get("observed_at"):
+        settings["observed_rates"] = observed
+        try:
+            _save_settings(settings)
+        except Exception as exc:
+            logger.debug("Failed saving observed rate: %s", exc)
+
+
+def _build_merged_catalog(
+    catalog: dict[str, Any],
+    catalog_source: str,
+    settings: dict[str, Any],
+    eligible_gpus: list[str],
+    ineligible_gpus: list[str],
+    eligible_tpus: list[str],
+) -> tuple[dict[str, dict[str, Any]], int]:
+    """Merge reference pricing catalog + live Colab accelerator eligibility + live observed rates."""
+    raw_models = catalog.get("models") or {}
+    observed = settings.get("observed_rates") or {}
+    merged: dict[str, dict[str, Any]] = {}
+
+    elig_gpu_set = {g.upper() for g in eligible_gpus}
+    inelig_gpu_set = {g.upper() for g in ineligible_gpus}
+    elig_tpu_set = {t.upper() for t in eligible_tpus}
+    has_live_eligibility = bool(elig_gpu_set or inelig_gpu_set or elig_tpu_set)
+
+    # Collect all model keys (known + any newly added live Colab GPU/TPU!)
+    all_keys: list[str] = ["CPU"]
+    for k in raw_models.keys():
+        ku = str(k).upper()
+        if ku not in all_keys:
+            all_keys.append(ku)
+    for g in [*eligible_gpus, *ineligible_gpus]:
+        gu = str(g).upper()
+        if gu not in all_keys:
+            all_keys.append(gu)
+    for t in eligible_tpus:
+        tu = str(t).upper()
+        if tu not in all_keys:
+            all_keys.append(tu)
+
+    for key in all_keys:
+        base = dict(raw_models.get(key) or {})
+        is_tpu = key in elig_tpu_set or base.get("category") == "tpu" or key.startswith("V5") or key.startswith("V6")
+        category = "cpu" if key == "CPU" else ("tpu" if is_tpu else "gpu")
+
+        supports_hm = bool(base.get("supports_high_mem", True))
+        rate_std = base.get("rate_standard")
+        rate_hm = base.get("rate_high_mem")
+        rate_std_src = catalog_source if rate_std is not None else "unknown"
+        rate_hm_src = catalog_source if rate_hm is not None else "unknown"
+        obs_at: Optional[str] = None
+
+        obs_std = observed.get(f"{key}:Standard")
+        if isinstance(obs_std, dict) and obs_std.get("rate") is not None:
+            rate_std = float(obs_std["rate"])
+            rate_std_src = "live"
+            obs_at = obs_std.get("observed_at")
+
+        obs_hm = observed.get(f"{key}:High-RAM")
+        if isinstance(obs_hm, dict) and obs_hm.get("rate") is not None:
+            if supports_hm:
+                rate_hm = float(obs_hm["rate"])
+                rate_hm_src = "live"
+            else:
+                rate_std = float(obs_hm["rate"])
+                rate_std_src = "live"
+            obs_at = obs_hm.get("observed_at") or obs_at
+
+        if key == "CPU":
+            eligible = True
+        elif has_live_eligibility:
+            eligible = (key in elig_gpu_set) or (key in elig_tpu_set)
+        else:
+            eligible = True
+
+        merged[key] = {
+            "category": category,
+            "vram": base.get("vram") or ("无 GPU" if key == "CPU" else "以实时检测为准"),
+            "ram_standard": base.get("ram_standard") or "Standard",
+            "ram_high_mem": base.get("ram_high_mem"),
+            "supports_high_mem": supports_hm,
+            "rate_standard": round(float(rate_std), 2) if rate_std is not None else None,
+            "rate_high_mem": round(float(rate_hm), 2) if rate_hm is not None else None,
+            "rate_standard_source": rate_std_src,
+            "rate_high_mem_source": rate_hm_src,
+            "rate_observed_at": obs_at,
+            "eligible": eligible,
+            "note": base.get("note") or ("Colab 新增机型，运行后将自动记录实测费率" if not base else ""),
+        }
+
+    return merged, len(observed)
 
 
 def _load_settings() -> dict[str, Any]:
@@ -435,12 +704,21 @@ def _fetch_raw_ccu_info(session: AuthorizedSession) -> dict[str, Any]:
     return json.loads(text)
 
 
-def _collect_colab_cloud() -> tuple[dict[str, Any], Optional[str]]:
+def _collect_colab_cloud(
+    force_pricing_refresh: bool = False,
+) -> tuple[dict[str, Any], Optional[str]]:
     settings = _load_settings()
     renewal = _compute_renewal_info(settings)
+    base_catalog, pricing_meta = _load_pricing_catalog(
+        force_remote=force_pricing_refresh
+    )
 
     creds, auth_error = _load_credentials_silent()
     if creds is None:
+        merged_catalog, obs_count = _build_merged_catalog(
+            base_catalog, pricing_meta["source"], settings, [], [], []
+        )
+        pricing_meta["observed_count"] = obs_count
         return {
             "authenticated": False,
             "direct_mode": True,
@@ -451,7 +729,8 @@ def _collect_colab_cloud() -> tuple[dict[str, Any], Optional[str]]:
             "ineligible_gpus": [],
             "eligible_tpus": [],
             "renewal": renewal,
-            "hardware_catalog": HARDWARE_CATALOG,
+            "hardware_catalog": merged_catalog,
+            "pricing_meta": pricing_meta,
             "assignments": [],
         }, None
 
@@ -532,12 +811,35 @@ def _collect_colab_cloud() -> tuple[dict[str, Any], Optional[str]]:
                     "running_task": local.running if local else None,
                     "last_execution": last_exec_str,
                     "specs": engine.get_cached_specs(a.endpoint),
-                    "estimated_specs": HARDWARE_CATALOG.get(hw_label),
                 }
             )
     except Exception as exc:
         logger.warning("Failed listing Colab assignments: %s", exc)
         errors.append(f"实例列表查询失败: {exc}")
+
+    # Auto-calibrate exact CU/hr rate whenever exactly 1 runtime is running
+    if usage_data is not None:
+        _observe_live_rate(settings, assignments_data, usage_data.get("rate_hourly"))
+
+    merged_catalog, obs_count = _build_merged_catalog(
+        base_catalog,
+        pricing_meta["source"],
+        settings,
+        eligible_gpus,
+        ineligible_gpus,
+        eligible_tpus,
+    )
+    pricing_meta["observed_count"] = obs_count
+    pricing_meta["models_synced_at"] = datetime.now(timezone.utc).isoformat()
+
+    for item in assignments_data:
+        hw = item["hardware"]
+        cat = merged_catalog.get(hw)
+        item["estimated_specs"] = cat
+        if cat:
+            use_hm = item["shape"] == "High-RAM" and cat.get("supports_high_mem") and cat.get("rate_high_mem") is not None
+            item["rate_hourly"] = cat["rate_high_mem"] if use_hm else cat.get("rate_standard")
+            item["rate_source"] = cat["rate_high_mem_source"] if use_hm else cat.get("rate_standard_source")
 
     return {
         "authenticated": True,
@@ -549,7 +851,8 @@ def _collect_colab_cloud() -> tuple[dict[str, Any], Optional[str]]:
         "ineligible_gpus": ineligible_gpus,
         "eligible_tpus": eligible_tpus,
         "renewal": renewal,
-        "hardware_catalog": HARDWARE_CATALOG,
+        "hardware_catalog": merged_catalog,
+        "pricing_meta": pricing_meta,
         "assignments": assignments_data,
     }, auto_notice
 
@@ -684,8 +987,12 @@ def _collect_vscode_bridge() -> dict[str, Any]:
     }
 
 
-def _collect_snapshot(notice: Optional[str] = None) -> dict[str, Any]:
-    cloud, auto_notice = _collect_colab_cloud()
+def _collect_snapshot(
+    notice: Optional[str] = None, force_pricing_refresh: bool = False
+) -> dict[str, Any]:
+    cloud, auto_notice = _collect_colab_cloud(
+        force_pricing_refresh=force_pricing_refresh
+    )
     bridge = _collect_vscode_bridge()
     final_notice = notice or auto_notice
     return {
@@ -893,11 +1200,30 @@ def open_colab_monitor() -> types.CallToolResult:
 @mcp.tool(
     name="get_colab_status",
     title="Get Colab Status",
-    description="Fetch live Google Colab Compute Units balance, burn rate, eligible GPUs/TPUs, monthly renewal info, and active cloud runtimes (with kernel state). Works completely without VS Code.",
+    description="Fetch live Google Colab Compute Units balance, burn rate, eligible GPUs/TPUs, per-model billing rates, monthly renewal info, and active cloud runtimes (with kernel state). Works completely without VS Code.",
     meta=MODEL_AND_APP_META,
 )
 def get_colab_status() -> types.CallToolResult:
     return _tool_result(_collect_snapshot())
+
+
+@mcp.tool(
+    name="refresh_colab_pricing",
+    title="Refresh Colab Models & Pricing",
+    description="Immediately refresh Google Colab's live eligible/ineligible GPU & TPU list, auto-calibrate active runtime CU/hr rate, and sync the latest remote per-model billing catalog.",
+    meta=MODEL_AND_APP_META,
+)
+def refresh_colab_pricing() -> types.CallToolResult:
+    snap = _collect_snapshot(force_pricing_refresh=True)
+    pm = snap["cloud"].get("pricing_meta") or {}
+    if pm.get("sync_error"):
+        snap["notice"] = f"已刷新 Colab 实时机型列表（远端费率表暂不可达，已使用本地费率：{pm['sync_error']}）"
+    else:
+        src_label = "远端最新费率表" if pm.get("source") == "remote" else "内置参考费率"
+        obs = pm.get("observed_count") or 0
+        obs_str = f" + {obs} 项实测费率" if obs > 0 else ""
+        snap["notice"] = f"已刷新实时机型与计费信息（{src_label}{obs_str}）"
+    return _tool_result(snap)
 
 
 @mcp.tool(

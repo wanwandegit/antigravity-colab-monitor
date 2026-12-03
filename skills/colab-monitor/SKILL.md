@@ -21,8 +21,9 @@ Use the `colab-monitor` MCP server tools directly for **all** Google Colab tasks
 
 ### Monitoring & Dashboard
 - `open_colab_monitor`: Opens the interactive **Colab Monitor** dashboard & built-in direct code console (side pane & sidebar).
-- `get_colab_status`: Returns live Compute Units balance, hourly burn rate, eligible GPUs/TPUs, monthly renewal countdown, and active cloud runtimes (including kernel status & last execution).
-- `set_billing_day(day_of_month)`: Persists the monthly compute-unit grant day (`1–31`, or `0` to clear).
+- `get_colab_status`: Returns live Compute Units balance, hourly burn rate, eligible GPUs/TPUs, per-model billing rates (live-calibrated + auto-refreshed reference), monthly renewal countdown & 90-day FIFO expiring units, and active cloud runtimes.
+- `refresh_colab_pricing`: Immediately refreshes live eligible/ineligible GPU & TPU lists from Colab and syncs the latest remote per-model billing catalog.
+- `set_billing_day(day_of_month, monthly_grant_units=0)`: Persists the monthly compute-unit grant day (`1–31`, or `0` to clear) and optional monthly grant quota (`100` / `200` / `500` CU).
 
 ### Direct Execution (No VS Code Needed)
 - `run_colab_code(code="", file_path="", session="", accelerator="", high_mem=False, auto_create=True, auto_stop=False, timeout=180, save_images_dir="", env=None)`: Runs Python/IPython code (inline string or local `.py` file) directly on Colab. Supports `!shell` / `%%bash` magics and automatically saves matplotlib plots to local files.
