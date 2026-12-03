@@ -1,115 +1,117 @@
-# Colab Monitor — Standalone Google Colab Plugin for Antigravity
+# Colab Monitor — Antigravity 独立 Google Colab 插件
 
-A standalone **Antigravity Plugin + MCP App** that connects directly to Google Colab — **no VS Code required, no manual server creation needed**.
+专为 **Antigravity** 打造的独立 Google Colab 插件与可视化工作台：**无需打开 VS Code、无需人工提前建机**，直接管理云端 GPU / CPU / TPU 实例、运行 Python / Shell / Jupyter Notebook、双向同步文件，并实时监控计算单元余额、90 天过期提醒、各机型计费与硬件占用。
 
-Manage Compute Units, auto-provision CPU/GPU/TPU runtimes on demand, execute Python/IPython/Shell/Jupyter Notebooks over WebSocket, sync files/folders, and monitor live burn rate right inside Antigravity's side pane or sidebar.
+> [English Summary](#english-summary)
 
-> 中文说明在下方 / [中文文档](#中文简介)
-
----
-
-## Screenshots / 界面预览
-
-<table>
-  <tr>
-    <td align="center" width="34%">
-      <img src="assets/screenshots/overview.png" alt="Overview, Per-Model Billing & Live GPU Telemetry" width="100%" /><br />
-      <sub><b>Overview · Per-Model Billing & Live GPU Telemetry</b><br />算力余额、90 天过期提醒、各机型计费与实时显存/内存/磁盘</sub>
-    </td>
-    <td align="center" width="33%">
-      <img src="assets/screenshots/create-runtime.png" alt="Configurable Runtime Creation Drawer" width="100%" /><br />
-      <sub><b>Configurable Runtime Creation</b><br />硬件显存/费率预览、高内存与高级启动配置</sub>
-    </td>
-    <td align="center" width="33%">
-      <img src="assets/screenshots/direct-console.png" alt="Built-in Direct Code Console" width="100%" /><br />
-      <sub><b>Built-in Direct Console</b><br />面板直连云端内核执行 Python / Shell</sub>
-    </td>
-  </tr>
-</table>
+![Colab Monitor 首页全览](assets/screenshots/overview.png)
 
 ---
 
-## Key Features
+## 核心功能
 
-- **Zero-VS-Code Direct Connection**: Speaks directly to Google Colab's backend assignment API, Jupyter Kernel WebSocket, and Contents REST API via [`google-colab-cli`](https://pypi.org/project/google-colab-cli/).
-- **Auto-Provision & Auto-Adopt**: Running code, shell commands, notebooks, or file uploads automatically creates a Colab runtime when none is active (or seamlessly reuses/adopts any existing cloud assignment).
-- **Persistent Kernel & One-Shot Mode**: Imports, variables, and loaded models persist across consecutive calls in the same session; pass `auto_stop=True` on one-shot jobs to automatically release the VM on exit.
-- **Full Remote Workflow**:
-  - Run inline Python/IPython (including `!shell` / `%%bash`), local `.py` scripts, bash commands, and `.ipynb` notebooks (writing cell outputs & plots back locally).
-  - List, upload, download (single files or whole directories), and delete files on `/content`.
-  - Install Python packages (`uv` preferred, automatic fallback to `pip`).
-  - Restart remote kernels without releasing the VM, or open the exact running VM in Google Colab Web.
-- **Interactive Side Pane & Sidebar Workbench**:
-  - **Overview & Runtimes Tab**: Compute Units balance & progress bar, inline **90-day FIFO soonest-expiring units** indicator, live hourly burn rate warning, monthly renewal countdown (with configurable 100/200/500 CU grant), eligible GPU/TPU chips, **configurable Create Runtime drawer** (VRAM/RAM spec preview, High-RAM toggle, working dir, pre-installed packages, env vars, startup script), and **live hardware telemetry bars** (GPU model, VRAM, RAM, vCPU, `/content` disk, Python/CUDA/PyTorch) with one-click refresh / restart / web-attach / 2-step stop controls.
-  - **Direct Console Tab**: Run Python or `!shell` snippets directly from the panel with `Ctrl+Enter`, quick diagnostic presets, copyable output, and inline Matplotlib image previews.
-  - Adapts automatically to Antigravity Light & Dark themes.
-- **Cost-Control Guardrails**: Includes agent rules (`rules/AGENTS.md`) reminding the AI to shut down idle GPU/TPU runtimes and confirm `0.00/hr` burn rate after tasks finish.
+### 1. 算力余额、90 天过期提醒与动态机型计费
+- **可用余额与过期追踪**：实时显示当前 Compute Units（CU）余额、每小时消耗速率与预计可用时长；结合 Google Colab 官方 **90 天有效期 + 先进先出（FIFO）** 规则，在可用余额旁以小字标出**最近一批即将过期的计算单元数量与日期**（支持自动记录到账批次，或在设置中配置每月发放日与 100 / 200 / 500 CU 套餐额度）。
+- **动态机型与三层费率体系**：
+  - 实时读取 Colab 账号的可用/不可用 GPU 与 TPU 列表（未来 Colab 上线新机型无需改代码即可自动出现）；
+  - 区分 **标准内存 / 高内存** 分行展示 `CU/hr` 费率与按当前余额折算的预计可用小时数；
+  - 支持 **12 小时后台自动同步远端费率表**、**手动一键「刷新机型与费率」**，以及**单实例运行时的真实扣费速率自动校准**（标记为绿色「实测」）。
+- **实时硬件参数可视**：新建预热时自动探针检测真实 **GPU 型号、显存占用（GB / 利用率 / 温度）、系统内存、CPU 核数、`/content` 磁盘空间** 以及 **Python / CUDA / PyTorch 版本**，卡片上随时可点「刷新硬件」。
+
+### 2. 可视化配置新建云端服务器
+点击任意机型卡片或「+ 新建服务器」会展开配置抽屉（不会误触直接分配计费资源），新建前即可直观预览显存、内存与小时费率，并支持：
+- 自定义会话名称与 **High-RAM 高内存** 开关（对 `L4 / V5E1 / V6E1` 等单一高内存机型自动提示）；
+- **高级启动配置（可选）**：自定义初始工作目录、启动自动预装 Python 依赖包（优先 `uv`）、注入环境变量（`KEY=VALUE`）以及启动后自动执行的初始化命令/脚本。
+
+![新建服务器配置抽屉](assets/screenshots/create-runtime.png)
+
+### 3. 免 VS Code 直连执行与内置代码控制台
+通过 [`google-colab-cli`](https://pypi.org/project/google-colab-cli/) 直接与 Google Colab 后端、Jupyter Kernel WebSocket 和 Contents API 通信：
+- **零手动建机**：通过 Antigravity 对话或内置控制台执行代码时，若当前无活跃实例将自动按需分配并初始化，已有云端实例则自动复用；一次性任务支持 `auto_stop=True` 跑完即自动关机释放。
+- **持久化远程内核**：同一会话内多次执行共享变量、`import` 与加载好的模型，支持随时「重启内核」清理显存而不释放 VM。
+- **内置直连控制台**：面板内直接运行 Python / `!shell` / `%%bash`（`Ctrl+Enter` 快捷键），内置 GPU / PyTorch / 文件 / 磁盘快捷诊断片段、输出一键复制与 Matplotlib 图表内联预览。
+- **完整远程开发链路**：支持运行本地 `.py` 脚本与 `.ipynb` Notebook（结果和图表直接回写本地 `.ipynb`）、单文件与整目录上传/下载，以及一键获取浏览器挂载链接（在网页打开同一台运行中的 VM）。
+
+![内置直连代码控制台](assets/screenshots/direct-console.png)
+
+### 4. 轻量设置面板与右下角自动更新提示
+- 点击右上角 `⚙️` 打开设置面板，一屏配置持久化**自动刷新间隔**（15s / 30s / 60s / 手动）、**默认新建机型**、**每月发放日与额度**、**自定义远端费率源**、**重置实测费率缓存**以及带二次确认的**退出 Google 授权**。
+- 后台每 12 小时静默检查 GitHub 新版本（优先检查 Releases，自动回退仓库 `plugin.json`，不触发 API 限流），发现更新时在面板**右下角弹出提示卡**，支持一键跳转、复制 `git pull` 更新命令或忽略当前版本。
+
+![插件设置与右下角新版本更新提示](assets/screenshots/settings-update.png)
 
 ---
 
-## Requirements
+## 环境要求
 
 - [Antigravity](https://antigravity.google/)
-- [`uv`](https://docs.astral.sh/uv/getting-started/installation/) (recommended — automatically provisions Python 3.12+ and locked dependencies on first launch; works on Windows, macOS, and Linux)
-- A Google account with Google Colab access (Colab Pro / Pro+ supported for GPU/TPU & Compute Units tracking)
+- [`uv`](https://docs.astral.sh/uv/getting-started/installation/)（推荐：跨 Windows / macOS / Linux，首次启动插件时自动创建隔离环境并安装锁定依赖）
+- 拥有 Google Colab 访问权限的 Google 账号（支持 Colab Pro / Pro+ 算力余额与 GPU/TPU 管理）
 
 ---
 
-## Installation
+## 快速安装
 
-### Option 1: Install from Release Archive or Git Clone
+### 方式一：Git 克隆安装（推荐，后续一键 `git pull` 更新）
 
-Clone this repository (or unzip the release archive) directly into Antigravity's global plugins directory:
-
-**macOS / Linux:**
-```bash
-git clone https://github.com/wanwandegit/antigravity-colab-monitor.git ~/.gemini/config/plugins/colab-monitor
-```
-
-**Windows (PowerShell):**
+**Windows (PowerShell)：**
 ```powershell
 git clone https://github.com/wanwandegit/antigravity-colab-monitor.git "$HOME\.gemini\config\plugins\colab-monitor"
 ```
 
-That's it! Antigravity discovers `~/.gemini/config/plugins/colab-monitor` automatically:
-1. Open the **Colab Monitor** panel from Antigravity's sidebar or side pane (`+` menu), or ask Antigravity to open Colab Monitor.
-2. Click **"1. 打开 Google 授权页"** to sign in with Google OAuth and paste the authorization code.
-3. Start running Python, Shell commands, or `.ipynb` notebooks directly on Colab without opening VS Code.
+**macOS / Linux：**
+```bash
+git clone https://github.com/wanwandegit/antigravity-colab-monitor.git ~/.gemini/config/plugins/colab-monitor
+```
 
-> Because `ui/dist/dashboard.html` is pre-built and `mcp_config.json` uses `uv --directory ${PLUGIN_ROOT}/server run ...`, end users do **not** need Node.js or manual `venv` setup.
+> 后续升级只需执行 `git -C ~/.gemini/config/plugins/colab-monitor pull`（Windows PowerShell：`git -C "$HOME\.gemini\config\plugins\colab-monitor" pull`）并刷新插件即可。
+
+### 方式二：下载压缩包安装（无需 Git）
+
+从本仓库右侧 **Releases**（或直接点击 **Code → Download ZIP**）下载压缩包，解压后确保目录路径为 `~/.gemini/config/plugins/colab-monitor/`（内部直接包含 `plugin.json`）。
+
+### 首次使用
+
+1. Antigravity 会自动发现该插件，无需额外注册；
+2. 从 Antigravity 左侧边栏或右侧辅助栏 `+` 菜单打开 **Colab Monitor**；
+3. 点击 **「1. 打开 Google 授权页」** 完成 OAuth 登录并粘贴授权码，即可开始使用。
+
+> 仓库已内置预构建好的单文件面板 `ui/dist/dashboard.html`，普通用户**无需安装 Node.js**，也无需手动配置 Python 虚拟环境。
 
 ---
 
-## Available MCP Tools
+## 内置 MCP 工具一览
 
-| Category | Tool | Description |
+| 分类 | 工具名称 | 功能说明 |
 | :--- | :--- | :--- |
-| **Monitor & UI** | `open_colab_monitor` | Open/update the interactive Colab Monitor side pane / sidebar workbench |
-| | `get_colab_status` | Query Compute Units balance, hourly burn rate, renewal countdown, 90-day FIFO expiry, eligible accelerators with CU/hr billing rates, and active runtimes |
-| | `refresh_colab_pricing` | Immediately refresh Colab's live model availability list and sync the latest remote per-model CU/hr pricing catalog |
-| | `check_colab_monitor_update` | Check GitHub for a newer plugin release/version (also runs automatically in background with a bottom-right update toast) |
-| | `set_billing_day` | Set monthly compute-unit grant day (`1–31`, or `0` to auto-detect) and optional monthly grant units (`100`/`200`/`500`) |
-| **Execution** | `run_colab_code` | Run inline Python/IPython or a local `.py` script directly on Colab (`auto_create=True`, optional `auto_stop=True`) |
-| | `run_colab_shell` | Run a bash command on the Colab VM with exact exit code, stdout, and stderr |
-| | `run_colab_notebook` | Execute a local `.ipynb` notebook cell-by-cell on Colab and write outputs back to the file |
-| | `install_colab_packages` | Install packages (`packages` list and/or local `requirements.txt`) on the Colab VM |
-| **Files** | `colab_list_files` | List files and directories on `/content` (or any remote path) |
-| | `colab_upload_file` | Upload a local file or entire folder (auto-zipped & extracted) to Colab |
-| | `colab_download_file` | Download a remote file or folder from Colab to local disk |
-| | `colab_delete_file` | Delete a remote file on Colab |
-| **Lifecycle** | `create_colab_runtime` | Provision a new `CPU`, `T4`, `L4`, `G4`, `A100`, `H100`, `V5E1`, or `V6E1` runtime with optional High-RAM, working dir, pre-installed packages, env vars, startup snippet, and auto hardware probe |
-| | `inspect_colab_runtime` | Probe live GPU model, VRAM used/total, GPU util/temp, system RAM, vCPU, `/content` disk usage, and Python / CUDA / PyTorch versions |
-| | `restart_colab_kernel` | Restart the remote Python kernel (clears RAM/VRAM) without releasing the VM |
-| | `stop_colab_runtime` | Shut down the kernel and release the cloud VM to stop billing |
-| | `get_colab_web_url` | Get a browser URL that attaches Google Colab Web to an existing running VM |
+| **监控与面板** | `open_colab_monitor` | 打开或刷新 Colab Monitor 交互式工作台面板 |
+| | `get_colab_status` | 查询计算单元余额、消耗速率、90 天过期推算、各机型费率与活跃实例 |
+| | `refresh_colab_pricing` | 立即刷新 Colab 实时可用机型列表并同步最新远端费率表 |
+| | `check_colab_monitor_update` | 立即检查 GitHub 上是否有新版插件发布 |
+| | `set_billing_day` | 设置每月发放日（`1–31` 或 `0` 自动检测）与每月额度（`100`/`200`/`500`） |
+| **直接执行** | `run_colab_code` | 直接在 Colab 上运行 Python / IPython 代码或本地 `.py` 脚本（支持 `auto_create` / `auto_stop`） |
+| | `run_colab_shell` | 在 Colab VM 上直接执行 Bash 命令并返回退出码与输出 |
+| | `run_colab_notebook` | 逐 Cell 在 Colab 运行本地 `.ipynb` 并把输出与图表写回原文件 |
+| | `install_colab_packages` | 在云端 VM 安装依赖包（支持包名列表或本地 `requirements.txt`） |
+| **文件同步** | `colab_list_files` | 列出 `/content` 或任意远程目录文件 |
+| | `colab_upload_file` | 上传本地单文件或整个文件夹（自动打包解压）到云端 |
+| | `colab_download_file` | 将云端文件或目录下载到本地 |
+| | `colab_delete_file` | 删除云端文件 |
+| **实例生命周期** | `create_colab_runtime` | 创建 `CPU / T4 / L4 / G4 / A100 / H100 / V5E1 / V6E1` 实例（支持高内存、工作目录、预装依赖、环境变量、初始化脚本与自动硬件探针） |
+| | `inspect_colab_runtime` | 探针检测活跃实例的实时 GPU 型号、显存、内存、CPU、磁盘及 Python/CUDA/PyTorch 版本 |
+| | `restart_colab_kernel` | 重启远程 Python 内核（释放显存/内存）而不销毁 VM |
+| | `stop_colab_runtime` | 关闭内核并释放云端服务器，停止计算单元计费 |
+| | `get_colab_web_url` | 获取浏览器挂载链接，在 Colab 网页端直接连到同一台运行中的 VM |
+
+> 插件内置了算力防漏规则（`rules/AGENTS.md`），AI 助手在任务完成后会自动提醒或执行 `stop_colab_runtime` 释放闲置 GPU/TPU，并确认消耗速率归零。
 
 ---
 
-## Development
+## 二次开发
 
-### Rebuilding the UI
+### 重新构建前端面板
 
-If you modify `ui/src/app.ts` or `ui/build.mjs`:
+修改 `ui/src/app.ts` 或 `ui/build.mjs` 后执行：
 
 ```bash
 cd ui
@@ -117,9 +119,9 @@ npm install
 npm run build
 ```
 
-This bundles the MCP App into a single CSP-compliant `ui/dist/dashboard.html`.
+会自动打包为符合 MCP App CSP 规范的单文件 `ui/dist/dashboard.html`。
 
-### Running / Testing the MCP Server Locally
+### 本地调试 MCP 服务端
 
 ```bash
 uv --directory server run python server.py --data-dir /tmp/colab-monitor-dev
@@ -127,24 +129,23 @@ uv --directory server run python server.py --data-dir /tmp/colab-monitor-dev
 
 ---
 
-## Privacy & Security
+## 隐私与安全
 
-- Google OAuth tokens are stored **exclusively on your local machine** via your OS keyring (`keyring`: Windows Credential Manager / macOS Keychain / Linux SecretService).
-- No telemetry, third-party relay servers, or hardcoded local credentials exist in this repository.
-- Plugin settings (`settings.json`) and saved plot outputs are kept in `${PLUGIN_DATA}` outside the plugin source directory.
+- Google OAuth 凭证仅保存在**你本机的系统凭据管理器**中（Windows 凭据管理器 / macOS Keychain / Linux SecretService），不会上传至任何第三方服务器。
+- 插件配置（`settings.json`）、费率缓存与保存的图表均存放在 `${PLUGIN_DATA}` 目录，与插件源码隔离。
 
 ---
 
-## 中文简介
+## English Summary
 
-**Colab Monitor** 是一个专为 Antigravity 打造的**免 VS Code 独立 Google Colab 插件与可视化面板**：
+**Colab Monitor** is a standalone **Antigravity Plugin + MCP App** for Google Colab (UI in Chinese) — **no VS Code required, no manual server creation needed**:
 
-- **彻底脱离 VS Code**：无需打开 VS Code 或配置 `jupyter-agent-bridge`，直接通过 Google OAuth 与 Colab 官方后端、Jupyter Kernel WebSocket 和 Contents API 通信。
-- **无需人工新建服务器**：直接运行 Python / Shell / `.ipynb` Notebook 或上传文件时，若当前无活跃实例会自动申请并初始化（默认 CPU，可指定 `T4`、`L4`、`A100` 等）；已有云端实例时自动复用，支持 `auto_stop=True` 跑完即关机。
-- **双标签插件工作台**：
-  - **监控与实例**：计算单元余额与进度条、余额旁 **90 天 FIFO 最近过期计算单元提醒**、实时每小时消耗速率、每月发放日与额度设置（100/200/500 CU）、带显存预览与高级启动配置（工作目录/预装包/环境变量/初始化命令）的新建抽屉、以及实时显存/内存/磁盘进度条与内核重启/网页挂载/二次确认停机。
-  - **直连控制台**：面板内直接运行 Python / `!nvidia-smi` 代码（`Ctrl+Enter`），内置常用诊断片段与图表内联预览。
-- **开箱即用**：将本仓库克隆到 `~/.gemini/config/plugins/colab-monitor`（需提前安装 [`uv`](https://docs.astral.sh/uv/)），打开 Colab Monitor 面板完成 Google 授权即可使用。
+- **Direct Execution**: Run inline Python/IPython, `.py` scripts, Bash commands, and `.ipynb` notebooks directly over Google Colab's Jupyter Kernel WebSocket, with persistent kernel state, file/folder sync, and optional one-shot `auto_stop=True`.
+- **Live Hardware & Billing Dashboard**: Track Compute Units balance, 90-day FIFO soonest-expiring units, hourly burn rate, auto/manual-refreshed per-model `CU/hr` pricing (with live self-calibration), and real-time GPU VRAM / RAM / Disk telemetry.
+- **Zero-Build Install**: Requires [`uv`](https://docs.astral.sh/uv/); clone directly into `~/.gemini/config/plugins/colab-monitor`:
+  ```bash
+  git clone https://github.com/wanwandegit/antigravity-colab-monitor.git ~/.gemini/config/plugins/colab-monitor
+  ```
 
 ## License
 
