@@ -1538,30 +1538,35 @@ function renderOverviewTab(snap: Snapshot): string {
           .map((o) => {
             const ref = getHardwareRef(snap, o.value);
             const stdInfo = formatModelRate(ref, false);
+            const hmInfo = formatModelRate(ref, true);
             const hasDistinctHm =
               ref.supports_high_mem &&
               ref.rate_high_mem != null &&
               ref.rate_standard != null &&
               Math.abs(ref.rate_high_mem - ref.rate_standard) >= 0.01;
-            const rateDisplay =
+            const mainRateHtml =
               stdInfo.rate === null
-                ? "待实测"
+                ? `<div class="pricing-rate">待实测</div>`
                 : hasDistinctHm
-                ? `${stdInfo.isLive ? "" : "~"}${stdInfo.rate.toFixed(2)} / ${ref.rate_high_mem!.toFixed(2)} CU/hr`
-                : stdInfo.text;
+                ? `<div class="pricing-rate"><span class="rate-tier-lbl">标准</span> ${escapeHtml(stdInfo.text)}</div>
+                   <div class="pricing-rate-hm"><span class="rate-tier-lbl">高内存</span> ${escapeHtml(hmInfo.text)}</div>`
+                : `<div class="pricing-rate">${escapeHtml(stdInfo.text)}</div>`;
             const estH =
               balance !== null && stdInfo.rate !== null && stdInfo.rate > 0
                 ? `约 ${(balance / stdInfo.rate).toFixed(0)}h`
                 : "";
             const isAnyLive =
               ref.rate_standard_source === "live" || ref.rate_high_mem_source === "live";
+            const srcTip = isAnyLive
+              ? "已按本账号实际运行记录校准"
+              : "~ 表示参考估算值，实际运行该机型后会自动校准为实测费率";
             return `
-              <button type="button" class="pricing-tile" data-open-create-hw="${escapeHtml(o.value)}" title="${escapeHtml(`${o.label}: ${ref.note}（点击打开新建配置）`)}">
+              <button type="button" class="pricing-tile" data-open-create-hw="${escapeHtml(o.value)}" title="${escapeHtml(`${o.label}: ${ref.note}；${srcTip}（点击打开新建配置）`)}">
                 <div class="pricing-tile-top">
                   <span class="hw-badge ${hardwareBadgeClass(o.value)}">${escapeHtml(o.label)}</span>
                   <span class="rate-src-tag ${isAnyLive ? "rate-src-live" : ""}">${isAnyLive ? "实测" : "参考"}</span>
                 </div>
-                <div class="pricing-rate">${escapeHtml(rateDisplay)}</div>
+                <div class="pricing-rates">${mainRateHtml}</div>
                 <div class="pricing-sub">${escapeHtml(ref.vram)}${estH ? ` · ${escapeHtml(estH)}` : ""}</div>
               </button>
             `;

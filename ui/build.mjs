@@ -511,6 +511,12 @@ html, body {
   gap: 4px;
 }
 
+.pricing-rates {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
 .pricing-rate {
   font-size: 11.5px;
   font-weight: 700;
@@ -519,6 +525,21 @@ html, body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.pricing-rate-hm {
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rate-tier-lbl {
+  font-weight: 500;
+  color: var(--text-secondary);
 }
 
 .pricing-sub {
