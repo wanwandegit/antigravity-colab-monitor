@@ -1349,6 +1349,127 @@ html, body {
 .toast-success { background: var(--ok-bg); color: var(--ok); }
 .toast-error { background: var(--danger-bg); color: var(--danger); }
 .toast-info { background: var(--bg-tertiary); color: var(--text-primary); }
+
+/* Settings Drawer & Update Indicator */
+.btn-icon-rel {
+  position: relative;
+}
+
+.btn-settings-active {
+  border-color: var(--accent-strong);
+  color: var(--accent-strong);
+}
+
+.update-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--accent-strong);
+  box-shadow: 0 0 0 2px var(--bg-primary);
+}
+
+.settings-card {
+  gap: 12px;
+}
+
+.settings-group {
+  background: var(--bg-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 10px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.settings-group-title {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--text-primary);
+}
+
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 380px) {
+  .settings-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.settings-danger-group {
+  border-color: rgba(197, 34, 31, 0.25);
+}
+
+/* Bottom-Right Floating Update Notification Popup */
+.update-popup {
+  position: fixed;
+  right: 12px;
+  bottom: 12px;
+  z-index: 60;
+  width: min(318px, calc(100vw - 24px));
+  background: var(--bg-secondary);
+  border: 1px solid var(--accent-strong);
+  border-left: 3.5px solid var(--accent-strong);
+  border-radius: 11px;
+  padding: 10px 12px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.28);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  animation: popupSlideIn 0.22s ease-out;
+}
+
+@keyframes popupSlideIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.update-popup-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.update-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--accent-strong);
+}
+
+.update-ver {
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.update-popup-body {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.update-popup-body code {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--text-primary);
+}
+
+.update-popup-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
 `;
 
 const html = `<!DOCTYPE html>

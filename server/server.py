@@ -59,11 +59,17 @@ logging.basicConfig(
 logger = logging.getLogger("colab-monitor")
 
 PLUGIN_ROOT = SERVER_DIR.parent
+PLUGIN_MANIFEST_PATH = PLUGIN_ROOT / "plugin.json"
 DEFAULT_HTML_PATH = PLUGIN_ROOT / "ui" / "dist" / "dashboard.html"
 BUNDLED_PRICING_PATH = PLUGIN_ROOT / "assets" / "pricing_catalog.json"
+PLUGIN_REPO_URL = "https://github.com/wanwandegit/antigravity-colab-monitor"
 DEFAULT_PRICING_URL = "https://raw.githubusercontent.com/wanwandegit/antigravity-colab-monitor/main/assets/pricing_catalog.json"
+UPDATE_RELEASE_API_URL = "https://api.github.com/repos/wanwandegit/antigravity-colab-monitor/releases/latest"
+UPDATE_PLUGIN_JSON_URL = "https://raw.githubusercontent.com/wanwandegit/antigravity-colab-monitor/main/plugin.json"
 PRICING_AUTO_REFRESH_TTL_SEC = 12 * 3600
 PRICING_RETRY_COOLDOWN_SEC = 10 * 60
+UPDATE_CHECK_TTL_SEC = 12 * 3600
+UPDATE_RETRY_COOLDOWN_SEC = 10 * 60
 DEFAULT_DATA_DIR = Path.home() / ".gemini" / "antigravity" / "plugin_data" / "colab-monitor"
 APP_URI = "ui://colab-monitor/dashboard.html"
 
@@ -77,6 +83,9 @@ _cached_token_prefix: Optional[str] = None
 _pricing_lock = threading.Lock()
 _pricing_refreshing = False
 _pricing_last_attempt_ts: float = 0.0
+_update_lock = threading.Lock()
+_update_checking = False
+_update_last_attempt_ts: float = 0.0
 
 
 def _get_data_dir() -> Path:
@@ -89,6 +98,190 @@ def _settings_path() -> Path:
 
 def _pricing_cache_path() -> Path:
     return _data_dir / "pricing_cache.json"
+
+
+def _update_cache_path() -> Path:
+    return _data_dir / "update_cache.json"
+
+
+def _get_plugin_version() -> str:
+    try:
+        if PLUGIN_MANIFEST_PATH.exists():
+            data = json.loads(PLUGIN_MANIFEST_PATH.read_text(encoding="utf-8"))
+            ver = str(data.get("version") or "").strip().lstrip("vV")
+            if ver:
+                return ver
+    except Exception:
+        pass
+    return "0.4.0"
+
+
+def _parse_semver(version_str: Optional[str]) -> tuple[int, ...]:
+    if not version_str:
+        return (0, 0, 0)
+    cleaned = str(version_str).strip().lstrip("vV").split("-", 1)[0].split("+", 1)[0]
+    parts: list[int] = []
+    for seg in cleaned.split("."):
+        try:
+            parts.append(int(seg))
+        except ValueError:
+            digits = "".join(ch for ch in seg if ch.isdigit())
+            parts.append(int(digits) if digits else 0)
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts)
+
+
+def _fetch_latest_update(timeout: float = 5.0) -> tuple[Optional[dict[str, Any]], Optional[str]]:
+    """Query GitHub Releases API first, falling back to raw main/plugin.json (no API rate limit)."""
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "colab-monitor-plugin"}
+    latest_ver: Optional[str] = None
+    release_url = PLUGIN_REPO_URL
+    release_title: Optional[str] = None
+    source: Optional[str] = None
+    first_err: Optional[str] = None
+
+    try:
+        resp = requests.get(UPDATE_RELEASE_API_URL, headers=headers, timeout=timeout)
+        if resp.ok:
+            data = resp.json()
+            tag = str(data.get("tag_name") or "").strip().lstrip("vV")
+            if tag:
+                latest_ver = tag
+                release_url = str(data.get("html_url") or PLUGIN_REPO_URL)
+                release_title = str(data.get("name") or "").strip() or None
+                source = "github_release"
+        else:
+            first_err = f"releases API HTTP {resp.status_code}"
+    except Exception as exc:
+        first_err = str(exc)
+
+    if not latest_ver:
+        try:
+            resp2 = requests.get(
+                UPDATE_PLUGIN_JSON_URL,
+                headers={"Accept": "application/json", "User-Agent": "colab-monitor-plugin"},
+                timeout=timeout,
+            )
+            if resp2.ok:
+                data2 = resp2.json()
+                ver = str(data2.get("version") or "").strip().lstrip("vV")
+                if ver:
+                    latest_ver = ver
+                    release_url = f"{PLUGIN_REPO_URL}/releases"
+                    release_title = f"Colab Monitor v{ver}"
+                    source = "github_main"
+            else:
+                return None, f"HTTP {resp2.status_code}"
+        except Exception as exc:
+            return None, str(exc) or first_err
+
+    if not latest_ver:
+        return None, first_err or "未找到远程版本信息"
+
+    payload = {
+        "checked_at": datetime.now(timezone.utc).isoformat(),
+        "latest_version": latest_ver,
+        "release_url": release_url,
+        "release_title": release_title,
+        "source": source or "github_main",
+    }
+    try:
+        cache_path = _update_cache_path()
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(
+            json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+    except Exception as exc:
+        logger.debug("Failed saving update cache: %s", exc)
+    return payload, None
+
+
+def _trigger_background_update_check() -> None:
+    global _update_checking, _update_last_attempt_ts
+    now_ts = datetime.now(timezone.utc).timestamp()
+    with _update_lock:
+        if _update_checking:
+            return
+        if now_ts - _update_last_attempt_ts < UPDATE_RETRY_COOLDOWN_SEC:
+            return
+        _update_checking = True
+        _update_last_attempt_ts = now_ts
+
+    def _worker() -> None:
+        global _update_checking
+        try:
+            _fetch_latest_update(timeout=5.0)
+        finally:
+            with _update_lock:
+                _update_checking = False
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+
+def _collect_update_info(
+    settings: dict[str, Any], force_check: bool = False
+) -> dict[str, Any]:
+    current_ver = _get_plugin_version()
+    auto_check = bool(settings.get("auto_check_updates", True))
+    dismissed_ver = str(settings.get("dismissed_update_version") or "").strip().lstrip("vV") or None
+
+    cached: Optional[dict[str, Any]] = None
+    cache_path = _update_cache_path()
+    if cache_path.exists():
+        try:
+            raw = json.loads(cache_path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict) and raw.get("latest_version"):
+                cached = raw
+        except Exception:
+            cached = None
+
+    err: Optional[str] = None
+    if force_check:
+        fresh, err = _fetch_latest_update(timeout=6.0)
+        if fresh is not None:
+            cached = fresh
+    elif auto_check:
+        stale = True
+        if cached and cached.get("checked_at"):
+            dt = _parse_iso_timestamp(str(cached["checked_at"]))
+            if dt is not None:
+                stale = (datetime.now(timezone.utc) - dt).total_seconds() >= UPDATE_CHECK_TTL_SEC
+        if stale:
+            _trigger_background_update_check()
+
+    latest_ver = str(cached.get("latest_version")).strip().lstrip("vV") if cached else None
+    has_update = bool(
+        latest_ver and _parse_semver(latest_ver) > _parse_semver(current_ver)
+    )
+    dismissed = bool(has_update and dismissed_ver and _parse_semver(dismissed_ver) >= _parse_semver(latest_ver))
+
+    return {
+        "current_version": current_ver,
+        "latest_version": latest_ver,
+        "has_update": has_update,
+        "dismissed": dismissed,
+        "release_url": (cached or {}).get("release_url") or PLUGIN_REPO_URL,
+        "release_title": (cached or {}).get("release_title"),
+        "checked_at": (cached or {}).get("checked_at"),
+        "source": (cached or {}).get("source") or "none",
+        "repo_url": PLUGIN_REPO_URL,
+        "error": err,
+    }
+
+
+def _collect_preferences(settings: dict[str, Any]) -> dict[str, Any]:
+    raw_poll = settings.get("poll_interval_seconds")
+    poll_sec = int(raw_poll) if isinstance(raw_poll, (int, float)) and int(raw_poll) in (0, 15, 30, 60) else 15
+    default_accel = str(settings.get("default_accelerator") or "CPU").strip().upper() or "CPU"
+    auto_check = bool(settings.get("auto_check_updates", True))
+    pricing_url = str(settings.get("pricing_url") or "").strip()
+    return {
+        "poll_interval_seconds": poll_sec,
+        "default_accelerator": default_accel,
+        "auto_check_updates": auto_check,
+        "pricing_url": pricing_url,
+    }
 
 
 def _load_bundled_pricing() -> dict[str, Any]:
@@ -109,6 +302,13 @@ def _load_bundled_pricing() -> dict[str, Any]:
 
 def _get_pricing_url() -> Optional[str]:
     override = os.environ.get("COLAB_MONITOR_PRICING_URL")
+    if override is None:
+        try:
+            saved = str(_load_settings().get("pricing_url") or "").strip()
+            if saved:
+                override = saved
+        except Exception:
+            pass
     if override is not None:
         cleaned = override.strip()
         if not cleaned or cleaned.lower() in ("off", "none", "false", "0"):
@@ -867,15 +1067,22 @@ def _parse_iso_timestamp(ts: Optional[str]) -> Optional[datetime]:
 
 
 def _collect_snapshot(
-    notice: Optional[str] = None, force_pricing_refresh: bool = False
+    notice: Optional[str] = None,
+    force_pricing_refresh: bool = False,
+    force_update_check: bool = False,
 ) -> dict[str, Any]:
     cloud, auto_notice = _collect_colab_cloud(
         force_pricing_refresh=force_pricing_refresh
     )
+    settings = _load_settings()
+    update_info = _collect_update_info(settings, force_check=force_update_check)
+    prefs = _collect_preferences(settings)
     final_notice = notice or auto_notice
     return {
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "cloud": cloud,
+        "preferences": prefs,
+        "update": update_info,
         "notice": final_notice,
     }
 
@@ -1092,6 +1299,108 @@ def refresh_colab_pricing() -> types.CallToolResult:
         obs_str = f" + {obs} 项实测费率" if obs > 0 else ""
         snap["notice"] = f"已刷新实时机型与计费信息（{src_label}{obs_str}）"
     return _tool_result(snap)
+
+
+@mcp.tool(
+    name="check_colab_monitor_update",
+    title="Check Colab Monitor Plugin Update",
+    description="Check GitHub for a newer release or version of the Colab Monitor plugin and return the update status.",
+    meta=MODEL_AND_APP_META,
+)
+def check_colab_monitor_update() -> types.CallToolResult:
+    snap = _collect_snapshot(force_update_check=True)
+    upd = snap.get("update") or {}
+    if upd.get("error"):
+        snap["notice"] = f"检查更新失败：{upd['error']}"
+    elif upd.get("has_update"):
+        # Manual check clears dismissal for this version so popup/card is visible
+        settings = _load_settings()
+        if settings.pop("dismissed_update_version", None) is not None:
+            _save_settings(settings)
+            upd["dismissed"] = False
+        snap["notice"] = f"发现新版本 v{upd['latest_version']}（当前 v{upd['current_version']}）"
+    else:
+        snap["notice"] = f"当前已是最新版本 v{upd.get('current_version', _get_plugin_version())}"
+    return _tool_result(snap)
+
+
+@mcp.tool(
+    name="update_colab_monitor_settings",
+    title="Update Colab Monitor Settings",
+    description="Persist user preferences for the Colab Monitor dashboard (polling interval, default accelerator, billing day & monthly grant, auto update check, custom pricing URL, or reset observed rates).",
+    meta=APP_ONLY_META,
+)
+def update_colab_monitor_settings(
+    poll_interval_seconds: Optional[int] = None,
+    default_accelerator: Optional[str] = None,
+    auto_check_updates: Optional[bool] = None,
+    billing_day: Optional[int] = None,
+    monthly_grant_units: Optional[int] = None,
+    pricing_url: Optional[str] = None,
+    reset_observed_rates: bool = False,
+) -> types.CallToolResult:
+    settings = _load_settings()
+    notes: list[str] = []
+
+    if poll_interval_seconds is not None:
+        val = int(poll_interval_seconds)
+        if val not in (0, 15, 30, 60):
+            return _error_result("刷新间隔仅支持 0（关闭）、15、30 或 60 秒")
+        settings["poll_interval_seconds"] = val
+
+    if default_accelerator is not None:
+        hw = default_accelerator.strip().upper() or "CPU"
+        settings["default_accelerator"] = hw
+
+    if auto_check_updates is not None:
+        settings["auto_check_updates"] = bool(auto_check_updates)
+
+    if billing_day is not None:
+        day = int(billing_day)
+        if day < 0 or day > 31:
+            return _error_result("发放日必须在 1 到 31 之间（或 0 清除）")
+        if day == 0:
+            settings.pop("billing_day", None)
+            settings.pop("billing_day_source", None)
+        else:
+            settings["billing_day"] = day
+            settings["billing_day_source"] = "manual"
+
+    if monthly_grant_units is not None and int(monthly_grant_units) > 0:
+        settings["monthly_grant_units"] = int(monthly_grant_units)
+
+    if pricing_url is not None:
+        cleaned_url = pricing_url.strip()
+        if not cleaned_url:
+            settings.pop("pricing_url", None)
+        elif cleaned_url.lower() == "off" or cleaned_url.startswith(("http://", "https://")):
+            settings["pricing_url"] = cleaned_url
+        else:
+            return _error_result("远端费率源需留空、填写 off，或以 http(s):// 开头")
+
+    if reset_observed_rates:
+        settings.pop("observed_rates", None)
+        notes.append("已清空实测费率缓存")
+
+    _save_settings(settings)
+    notice = "、".join(notes) if notes else "设置已保存"
+    return _tool_result(_collect_snapshot(notice=notice))
+
+
+@mcp.tool(
+    name="dismiss_colab_update",
+    title="Dismiss Plugin Update Notice",
+    description="Dismiss the bottom-right update notification popup for the specified version.",
+    meta=APP_ONLY_META,
+)
+def dismiss_colab_update(version: str) -> types.CallToolResult:
+    cleaned = (version or "").strip().lstrip("vV")
+    if not cleaned:
+        return _error_result("未指定要忽略的版本号")
+    settings = _load_settings()
+    settings["dismissed_update_version"] = cleaned
+    _save_settings(settings)
+    return _tool_result(_collect_snapshot(notice=f"已忽略 v{cleaned} 的更新提示"))
 
 
 @mcp.tool(

@@ -104,6 +104,26 @@ interface AssignmentItem {
   rate_source?: "live" | "remote" | "bundled" | "unknown";
 }
 
+interface PreferencesInfo {
+  poll_interval_seconds: number;
+  default_accelerator: string;
+  auto_check_updates: boolean;
+  pricing_url: string;
+}
+
+interface UpdateInfo {
+  current_version: string;
+  latest_version: string | null;
+  has_update: boolean;
+  dismissed: boolean;
+  release_url: string;
+  release_title?: string | null;
+  checked_at?: string | null;
+  source?: string;
+  repo_url?: string;
+  error?: string | null;
+}
+
 interface Snapshot {
   updated_at: string;
   cloud: {
@@ -120,6 +140,8 @@ interface Snapshot {
     pricing_meta?: PricingMeta;
     assignments: AssignmentItem[];
   };
+  preferences?: PreferencesInfo;
+  update?: UpdateInfo;
   notice?: string | null;
 }
 
@@ -139,15 +161,27 @@ interface ExecResult {
   errors?: Array<{ ename: string; evalue: string; traceback: string }>;
 }
 
-const POLL_INTERVAL_MS = 15000;
-const app = new App({ name: "Colab Monitor", version: "0.3.5" }, {});
+const app = new App({ name: "Colab Monitor", version: "0.4.0" }, {});
 
 let currentSnapshot: Snapshot | null = null;
 let activeTab: "overview" | "console" = "overview";
 let isRefreshing = false;
 let isRefreshingPricing = false;
-let autoRefresh = true;
+let pollIntervalSeconds = 15;
 let pollTimer: number | null = null;
+let prefsInitialized = false;
+
+let showSettings = false;
+let savingSettings = false;
+let checkingUpdate = false;
+let dismissingUpdate = false;
+let confirmingSignOut = false;
+let settingsPollDraft = 15;
+let settingsDefaultHwDraft = "CPU";
+let settingsAutoUpdateDraft = true;
+let settingsBillingDayDraft = 0;
+let settingsMonthlyGrantDraft = 200;
+let settingsPricingUrlDraft = "";
 
 let authUrl: string | null = null;
 let authBusy = false;
@@ -266,6 +300,9 @@ const ICONS = {
   stop: `<svg class="ico-sm" viewBox="0 0 16 16" fill="currentColor"><rect x="3.5" y="3.5" width="9" height="9" rx="1.8"/></svg>`,
   chip: `<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="4.2" y="4.2" width="7.6" height="7.6" rx="1.4"/><path d="M6.2 1.8v2.4M9.8 1.8v2.4M6.2 11.8v2.4M9.8 11.8v2.4M1.8 6.2h2.4M1.8 9.8h2.4M11.8 6.2h2.4M11.8 9.8h2.4"/></svg>`,
   sliders: `<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2.5 4.5h11M2.5 11.5h11"/><circle cx="6" cy="4.5" r="1.5" fill="var(--bg-primary)"/><circle cx="10.5" cy="11.5" r="1.5" fill="var(--bg-primary)"/></svg>`,
+  gear: `<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.2"/><path d="M13.2 9.6a1.1 1.1 0 0 0 .22 1.21l.04.04a1.33 1.33 0 1 1-1.88 1.88l-.04-.04a1.1 1.1 0 0 0-1.21-.22 1.1 1.1 0 0 0-.67 1.01v.12a1.33 1.33 0 1 1-2.66 0v-.06a1.1 1.1 0 0 0-.72-1.01 1.1 1.1 0 0 0-1.21.22l-.04.04a1.33 1.33 0 1 1-1.88-1.88l.04-.04a1.1 1.1 0 0 0 .22-1.21 1.1 1.1 0 0 0-1.01-.67h-.12a1.33 1.33 0 1 1 0-2.66h.06a1.1 1.1 0 0 0 1.01-.72 1.1 1.1 0 0 0-.22-1.21l-.04-.04a1.33 1.33 0 1 1 1.88-1.88l.04.04a1.1 1.1 0 0 0 1.21.22h.05a1.1 1.1 0 0 0 .67-1.01v-.12a1.33 1.33 0 1 1 2.66 0v.06a1.1 1.1 0 0 0 .67 1.01 1.1 1.1 0 0 0 1.21-.22l.04-.04a1.33 1.33 0 1 1 1.88 1.88l-.04.04a1.1 1.1 0 0 0-.22 1.21v.05a1.1 1.1 0 0 0 1.01.67h.12a1.33 1.33 0 1 1 0 2.66h-.06a1.1 1.1 0 0 0-1.01.67Z"/></svg>`,
+  sparkle: `<svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2v2.4M8 11.6V14M2 8h2.4M11.6 8H14M4 4l1.6 1.6M10.4 10.4 12 12M12 4l-1.6 1.6M5.6 10.4 4 12"/></svg>`,
+  close: `<svg class="ico-sm" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>`,
 };
 
 function showToast(msg: string, type: "info" | "error" | "success" = "info") {
@@ -406,12 +443,44 @@ function syncConsoleTarget(snap: Snapshot) {
   }
 }
 
+function syncPreferencesFromSnapshot(snap: Snapshot) {
+  const prefs = snap.preferences;
+  if (!prefs) return;
+  if (prefs.poll_interval_seconds !== pollIntervalSeconds) {
+    pollIntervalSeconds = prefs.poll_interval_seconds;
+    syncPolling();
+  }
+  if (!prefsInitialized) {
+    prefsInitialized = true;
+    createHwDraft = prefs.default_accelerator || "CPU";
+    if (consoleTarget.startsWith("auto:")) {
+      consoleTarget = `auto:${prefs.default_accelerator || "CPU"}`;
+    }
+  }
+}
+
+function openSettingsDrawer() {
+  const snap = currentSnapshot;
+  const prefs = snap?.preferences;
+  const renewal = snap?.cloud.renewal;
+  settingsPollDraft = prefs?.poll_interval_seconds ?? pollIntervalSeconds;
+  settingsDefaultHwDraft = prefs?.default_accelerator || "CPU";
+  settingsAutoUpdateDraft = prefs?.auto_check_updates ?? true;
+  settingsBillingDayDraft = renewal?.billing_day ?? 0;
+  settingsMonthlyGrantDraft = renewal?.monthly_grant_units ?? 200;
+  settingsPricingUrlDraft = prefs?.pricing_url || "";
+  confirmingSignOut = false;
+  showSettings = true;
+  render();
+}
+
 function applySnapshotFromResult(result: any, silent = false) {
   const sc = result?.structuredContent;
   const snap = sc?.snapshot || (sc?.cloud ? sc : null);
   if (!snap) return;
 
   currentSnapshot = snap as Snapshot;
+  syncPreferencesFromSnapshot(currentSnapshot);
   if (currentSnapshot.notice) {
     showToast(currentSnapshot.notice, "success");
     currentSnapshot.notice = null;
@@ -422,7 +491,7 @@ function applySnapshotFromResult(result: any, silent = false) {
   }
   syncConsoleTarget(currentSnapshot);
 
-  if (silent && isUserTyping()) {
+  if (silent && (isUserTyping() || showSettings)) {
     const sub = document.getElementById("sync-time-label");
     if (sub) sub.textContent = formatLocalTime(currentSnapshot.updated_at);
     return;
@@ -459,10 +528,85 @@ function syncPolling() {
     window.clearInterval(pollTimer);
     pollTimer = null;
   }
-  if (autoRefresh) {
+  if (pollIntervalSeconds > 0) {
     pollTimer = window.setInterval(() => {
       void refreshNow(true);
-    }, POLL_INTERVAL_MS);
+    }, pollIntervalSeconds * 1000);
+  }
+}
+
+async function handleSaveSettings(resetObserved = false) {
+  if (savingSettings) return;
+  savingSettings = true;
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: "update_colab_monitor_settings",
+      arguments: {
+        poll_interval_seconds: settingsPollDraft,
+        default_accelerator: settingsDefaultHwDraft,
+        auto_check_updates: settingsAutoUpdateDraft,
+        billing_day: settingsBillingDayDraft,
+        monthly_grant_units: settingsMonthlyGrantDraft,
+        pricing_url: settingsPricingUrlDraft.trim(),
+        reset_observed_rates: resetObserved,
+      },
+    });
+    const sc: any = res.structuredContent;
+    if (res.isError || sc?.ok === false) {
+      showToast(sc?.error || "保存设置失败", "error");
+    } else {
+      createHwDraft = settingsDefaultHwDraft || "CPU";
+      if (!resetObserved) showSettings = false;
+      applySnapshotFromResult(res);
+    }
+  } catch (err: any) {
+    showToast(`保存设置失败: ${err?.message || err}`, "error");
+  } finally {
+    savingSettings = false;
+    render();
+  }
+}
+
+async function handleCheckUpdate() {
+  if (checkingUpdate) return;
+  checkingUpdate = true;
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: "check_colab_monitor_update",
+      arguments: {},
+    });
+    if (res.isError) {
+      showToast("检查更新失败，请稍后重试", "error");
+    } else {
+      applySnapshotFromResult(res);
+    }
+  } catch (err: any) {
+    showToast(`检查更新失败: ${err?.message || err}`, "error");
+  } finally {
+    checkingUpdate = false;
+    render();
+  }
+}
+
+async function handleDismissUpdate(version: string) {
+  if (dismissingUpdate) return;
+  dismissingUpdate = true;
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: "dismiss_colab_update",
+      arguments: { version },
+    });
+    if (!res.isError) {
+      applySnapshotFromResult(res);
+    }
+  } catch (err: any) {
+    showToast(`操作失败: ${err?.message || err}`, "error");
+  } finally {
+    dismissingUpdate = false;
+    render();
   }
 }
 
@@ -1585,7 +1729,7 @@ function renderOverviewTab(snap: Snapshot): string {
             <div class="tiny-label">${escapeHtml(email)}</div>
           </div>
         </div>
-        <button id="btn-sign-out" class="link-btn">退出授权</button>
+        <span class="tiny-label">${pollIntervalSeconds > 0 ? `自动 ${pollIntervalSeconds}s` : "手动刷新"}</span>
       </div>
 
       ${cloud.error ? `<div class="inline-error">${escapeHtml(cloud.error)}</div>` : ""}
@@ -1766,6 +1910,213 @@ function renderConsoleTab(snap: Snapshot): string {
   `;
 }
 
+function renderSettingsPanel(snap: Snapshot): string {
+  const hwOpts = buildHardwareOptions(snap);
+  const upd = snap.update;
+  const dayOpts = [
+    `<option value="0" ${settingsBillingDayDraft === 0 ? "selected" : ""}>自动检测（下次到账记录）</option>`,
+    ...Array.from({ length: 31 }, (_, i) => i + 1).map(
+      (d) =>
+        `<option value="${d}" ${settingsBillingDayDraft === d ? "selected" : ""}>每月 ${d} 日</option>`
+    ),
+  ].join("");
+
+  const grantPresets = [100, 200, 500];
+  if (!grantPresets.includes(settingsMonthlyGrantDraft)) {
+    grantPresets.push(settingsMonthlyGrantDraft);
+  }
+  grantPresets.sort((a, b) => a - b);
+
+  const pollOptions = [
+    { val: 15, label: "每 15 秒" },
+    { val: 30, label: "每 30 秒" },
+    { val: 60, label: "每 60 秒" },
+    { val: 0, label: "关闭（仅手动）" },
+  ];
+
+  const updateStatusHtml = upd?.has_update
+    ? `<span class="pill pill-warn">有新版本 v${escapeHtml(upd.latest_version)}</span>`
+    : upd?.latest_version
+    ? `<span class="pill pill-ok">已是最新</span>`
+    : `<span class="tiny-label">尚未检查</span>`;
+
+  return `
+    <section class="card settings-card">
+      <div class="card-head">
+        <div class="item-top">
+          ${ICONS.gear}
+          <span class="card-title">插件设置</span>
+        </div>
+        <button id="btn-close-settings" class="btn btn-ghost btn-sm">返回面板</button>
+      </div>
+
+      <div class="settings-group">
+        <div class="settings-group-title">刷新与默认机型</div>
+        <div class="settings-grid">
+          <div class="field-col">
+            <label class="field-label" for="set-poll-select">自动刷新间隔</label>
+            <select id="set-poll-select" class="select-input" ${savingSettings ? "disabled" : ""}>
+              ${pollOptions
+                .map(
+                  (p) =>
+                    `<option value="${p.val}" ${settingsPollDraft === p.val ? "selected" : ""}>${escapeHtml(p.label)}</option>`
+                )
+                .join("")}
+            </select>
+          </div>
+          <div class="field-col">
+            <label class="field-label" for="set-hw-select">默认新建机型</label>
+            <select id="set-hw-select" class="select-input" ${savingSettings ? "disabled" : ""}>
+              ${hwOpts
+                .map(
+                  (o) =>
+                    `<option value="${escapeHtml(o.value)}" ${settingsDefaultHwDraft === o.value ? "selected" : ""}>${escapeHtml(o.label)}</option>`
+                )
+                .join("")}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-group">
+        <div class="settings-group-title">计算单元发放周期（用于 90 天过期推算）</div>
+        <div class="settings-grid">
+          <div class="field-col">
+            <label class="field-label" for="set-billing-day">每月发放日</label>
+            <select id="set-billing-day" class="select-input" ${savingSettings ? "disabled" : ""}>
+              ${dayOpts}
+            </select>
+          </div>
+          <div class="field-col">
+            <label class="field-label" for="set-monthly-grant">每月发放额度</label>
+            <select id="set-monthly-grant" class="select-input" ${savingSettings ? "disabled" : ""}>
+              ${grantPresets
+                .map(
+                  (u) =>
+                    `<option value="${u}" ${settingsMonthlyGrantDraft === u ? "selected" : ""}>+${u} CU / 月</option>`
+                )
+                .join("")}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-group">
+        <div class="settings-group-title">远端费率源（高级）</div>
+        <input
+          id="set-pricing-url"
+          class="code-input"
+          type="text"
+          placeholder="留空使用默认 GitHub 源；填 off 禁用远端同步；或填自定义 JSON 镜像链接"
+          value="${escapeHtml(settingsPricingUrlDraft)}"
+          ${savingSettings ? "disabled" : ""}
+        />
+      </div>
+
+      <div class="settings-group">
+        <div class="card-head">
+          <div class="item-top">
+            <span class="settings-group-title">版本与更新</span>
+            <span class="tag">v${escapeHtml(upd?.current_version || "0.4.0")}</span>
+            ${updateStatusHtml}
+          </div>
+          <button id="btn-check-update" class="btn btn-secondary btn-sm" ${checkingUpdate ? "disabled" : ""}>
+            ${checkingUpdate ? "检查中..." : "立即检查更新"}
+          </button>
+        </div>
+        <label class="checkbox-label">
+          <input id="set-auto-update" type="checkbox" ${settingsAutoUpdateDraft ? "checked" : ""} ${savingSettings ? "disabled" : ""} />
+          <span>后台自动检查插件更新（每 12 小时，有新版本时在右下角提示）</span>
+        </label>
+        ${
+          upd?.has_update
+            ? `<div class="tiny-label">最新版本 <strong>v${escapeHtml(upd.latest_version)}</strong> 已发布 · <button id="btn-settings-open-release" class="link-btn">前往 GitHub 查看</button></div>`
+            : upd?.checked_at
+            ? `<div class="tiny-label">上次检查：${escapeHtml(formatLocalTime(upd.checked_at))}</div>`
+            : ""
+        }
+      </div>
+
+      ${
+        snap.cloud.authenticated
+          ? `
+        <div class="settings-group settings-danger-group">
+          <div class="settings-group-title">账号与本地缓存</div>
+          <div class="create-row create-footer">
+            <button id="btn-reset-observed" class="btn btn-ghost btn-sm" ${savingSettings ? "disabled" : ""}>
+              重置实测费率缓存
+            </button>
+            ${
+              confirmingSignOut
+                ? `
+                  <div class="controls">
+                    <button id="btn-confirm-sign-out" class="btn btn-danger btn-sm">确认退出授权</button>
+                    <button id="btn-cancel-sign-out" class="btn btn-ghost btn-sm">取消</button>
+                  </div>
+                `
+                : `<button id="btn-ask-sign-out" class="btn btn-outline-danger btn-sm">退出 Google 授权</button>`
+            }
+          </div>
+        </div>
+      `
+          : ""
+      }
+
+      <div class="create-row create-footer">
+        <button id="btn-cancel-settings" class="btn btn-ghost btn-sm" ${savingSettings ? "disabled" : ""}>取消</button>
+        <button id="btn-save-settings" class="btn btn-primary btn-sm" ${savingSettings ? "disabled" : ""}>
+          ${savingSettings ? "保存中..." : "保存设置"}
+        </button>
+      </div>
+    </section>
+  `;
+}
+
+function renderUpdatePopup(snap: Snapshot | null): string {
+  const upd = snap?.update;
+  if (!upd || !upd.has_update || upd.dismissed || !upd.latest_version) {
+    return "";
+  }
+  const latest = upd.latest_version;
+  return `
+    <aside class="update-popup" role="status" aria-live="polite">
+      <div class="update-popup-head">
+        <div class="item-top">
+          <span class="update-badge">${ICONS.sparkle} 发现新版本</span>
+          <strong class="update-ver">v${escapeHtml(latest)}</strong>
+        </div>
+        <button
+          id="btn-popup-close"
+          class="icon-inline-btn"
+          data-dismiss-ver="${escapeHtml(latest)}"
+          title="忽略此版本更新提醒"
+          ${dismissingUpdate ? "disabled" : ""}
+        >
+          ${ICONS.close}
+        </button>
+      </div>
+      <div class="update-popup-body">
+        当前版本 <code>v${escapeHtml(upd.current_version)}</code> → 最新 <code>v${escapeHtml(latest)}</code>${
+          upd.release_title && !upd.release_title.includes(latest)
+            ? ` · ${escapeHtml(upd.release_title)}`
+            : ""
+        }
+      </div>
+      <div class="update-popup-actions">
+        <button id="btn-popup-open" class="btn btn-primary btn-sm" data-release-url="${escapeHtml(upd.release_url)}">
+          ${ICONS.external}<span>前往更新</span>
+        </button>
+        <button id="btn-popup-copy-cmd" class="btn btn-secondary btn-sm">
+          ${copiedKey === "update_cmd" ? "已复制命令 ✓" : "复制更新命令"}
+        </button>
+        <button id="btn-popup-dismiss" class="link-btn" data-dismiss-ver="${escapeHtml(latest)}" ${dismissingUpdate ? "disabled" : ""}>
+          忽略
+        </button>
+      </div>
+    </aside>
+  `;
+}
+
 function render() {
   const root = document.getElementById("app");
   if (!root) return;
@@ -1774,6 +2125,7 @@ function render() {
   const auth = Boolean(snap?.cloud.authenticated);
   const rate = snap?.cloud.usage?.rate_hourly ?? 0;
   const activeCount = snap?.cloud.assignments.length ?? 0;
+  const hasVisibleUpdate = Boolean(snap?.update?.has_update && !snap?.update?.dismissed);
 
   let headerStatusHtml = `<span class="pill pill-muted">连接中...</span>`;
   if (snap) {
@@ -1786,8 +2138,9 @@ function render() {
     }
   }
 
-  const tabsHtml = auth
-    ? `
+  const tabsHtml =
+    auth && !showSettings
+      ? `
       <nav class="tab-bar" role="tablist">
         <button
           id="tab-overview"
@@ -1811,11 +2164,13 @@ function render() {
         </button>
       </nav>
     `
-    : "";
+      : "";
 
   let bodyHtml = `<div class="card"><div class="empty-desc">正在读取 Google Colab 云端状态...</div></div>`;
   if (snap) {
-    if (!auth) {
+    if (showSettings) {
+      bodyHtml = renderSettingsPanel(snap);
+    } else if (!auth) {
       bodyHtml = renderOnboarding();
     } else if (activeTab === "console") {
       bodyHtml = renderConsoleTab(snap);
@@ -1838,11 +2193,12 @@ function render() {
           </div>
         </div>
         <div class="controls">
-          <button id="btn-toggle-auto" class="btn btn-ghost btn-sm" title="切换 15 秒自动轮询">
-            ${autoRefresh ? "自动 15s" : "已暂停"}
-          </button>
           <button id="btn-refresh" class="btn btn-secondary btn-sm ${isRefreshing ? "is-spinning" : ""}" ${isRefreshing ? "disabled" : ""} title="立即刷新">
             ${ICONS.refresh}
+          </button>
+          <button id="btn-settings" class="btn btn-secondary btn-sm btn-icon-rel ${showSettings ? "btn-settings-active" : ""}" title="插件设置与更新检查">
+            ${ICONS.gear}
+            ${hasVisibleUpdate ? `<span class="update-dot" aria-label="有新版本"></span>` : ""}
           </button>
         </div>
       </header>
@@ -1857,6 +2213,7 @@ function render() {
 
       ${bodyHtml}
     </div>
+    ${renderUpdatePopup(snap)}
   `;
 
   bindEvents();
@@ -1869,13 +2226,87 @@ function bindEvents() {
   document.getElementById("btn-refresh")?.addEventListener("click", () => {
     void refreshNow(false);
   });
+  document.getElementById("btn-settings")?.addEventListener("click", () => {
+    if (showSettings) {
+      showSettings = false;
+      render();
+    } else {
+      openSettingsDrawer();
+    }
+  });
+  document.getElementById("btn-close-settings")?.addEventListener("click", () => {
+    showSettings = false;
+    render();
+  });
+  document.getElementById("btn-cancel-settings")?.addEventListener("click", () => {
+    showSettings = false;
+    render();
+  });
+  document.getElementById("btn-save-settings")?.addEventListener("click", () => {
+    void handleSaveSettings(false);
+  });
+  document.getElementById("btn-reset-observed")?.addEventListener("click", () => {
+    void handleSaveSettings(true);
+  });
+  document.getElementById("btn-check-update")?.addEventListener("click", () => {
+    void handleCheckUpdate();
+  });
+  document.getElementById("btn-settings-open-release")?.addEventListener("click", () => {
+    const url = currentSnapshot?.update?.release_url;
+    if (url) void app.openLink({ url });
+  });
+  document.getElementById("set-poll-select")?.addEventListener("change", (e) => {
+    settingsPollDraft = Number((e.target as HTMLSelectElement).value);
+  });
+  document.getElementById("set-hw-select")?.addEventListener("change", (e) => {
+    settingsDefaultHwDraft = (e.target as HTMLSelectElement).value;
+  });
+  document.getElementById("set-billing-day")?.addEventListener("change", (e) => {
+    settingsBillingDayDraft = Number((e.target as HTMLSelectElement).value);
+  });
+  document.getElementById("set-monthly-grant")?.addEventListener("change", (e) => {
+    settingsMonthlyGrantDraft = Number((e.target as HTMLSelectElement).value);
+  });
+  document.getElementById("set-pricing-url")?.addEventListener("input", (e) => {
+    settingsPricingUrlDraft = (e.target as HTMLInputElement).value;
+  });
+  document.getElementById("set-auto-update")?.addEventListener("change", (e) => {
+    settingsAutoUpdateDraft = (e.target as HTMLInputElement).checked;
+  });
+  document.getElementById("btn-ask-sign-out")?.addEventListener("click", () => {
+    confirmingSignOut = true;
+    render();
+  });
+  document.getElementById("btn-cancel-sign-out")?.addEventListener("click", () => {
+    confirmingSignOut = false;
+    render();
+  });
+  document.getElementById("btn-confirm-sign-out")?.addEventListener("click", () => {
+    confirmingSignOut = false;
+    showSettings = false;
+    void handleSignOut();
+  });
+
+  // Update popup events
+  document.getElementById("btn-popup-open")?.addEventListener("click", (e) => {
+    const url = (e.currentTarget as HTMLButtonElement).dataset.releaseUrl;
+    if (url) void app.openLink({ url });
+  });
+  document.getElementById("btn-popup-copy-cmd")?.addEventListener("click", () => {
+    void copyText(
+      "git -C ~/.gemini/config/plugins/colab-monitor pull",
+      "update_cmd"
+    );
+  });
+  document.querySelectorAll<HTMLButtonElement>("[data-dismiss-ver]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const ver = btn.dataset.dismissVer;
+      if (ver) void handleDismissUpdate(ver);
+    });
+  });
+
   document.getElementById("btn-refresh-pricing")?.addEventListener("click", () => {
     void refreshPricingNow();
-  });
-  document.getElementById("btn-toggle-auto")?.addEventListener("click", () => {
-    autoRefresh = !autoRefresh;
-    syncPolling();
-    render();
   });
 
   document.getElementById("tab-overview")?.addEventListener("click", () => {

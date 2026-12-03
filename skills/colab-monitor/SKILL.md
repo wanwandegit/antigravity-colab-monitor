@@ -23,6 +23,7 @@ Use the `colab-monitor` MCP server tools directly for **all** Google Colab tasks
 - `open_colab_monitor`: Opens the interactive **Colab Monitor** dashboard & built-in direct code console (side pane & sidebar).
 - `get_colab_status`: Returns live Compute Units balance, hourly burn rate, eligible GPUs/TPUs, per-model billing rates (live-calibrated + auto-refreshed reference), monthly renewal countdown & 90-day FIFO expiring units, and active cloud runtimes.
 - `refresh_colab_pricing`: Immediately refreshes live eligible/ineligible GPU & TPU lists from Colab and syncs the latest remote per-model billing catalog.
+- `check_colab_monitor_update`: Checks GitHub for a newer release or version of the Colab Monitor plugin.
 - `set_billing_day(day_of_month, monthly_grant_units=0)`: Persists the monthly compute-unit grant day (`1–31`, or `0` to clear) and optional monthly grant quota (`100` / `200` / `500` CU).
 
 ### Direct Execution (No VS Code Needed)
