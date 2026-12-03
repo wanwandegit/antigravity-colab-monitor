@@ -1,0 +1,146 @@
+"""Human-readable text summaries for MCP tool results."""
+
+from __future__ import annotations
+
+from typing import Any
+
+
+def format_summary(snapshot: dict[str, Any]) -> str:
+    cloud = snapshot["cloud"]
+    lines: list[str] = ["Colab Monitor Status:"]
+    if cloud["authenticated"]:
+        email = cloud.get("email") or "已登录"
+        lines.append(f"- Google Account: {email}")
+        usage = cloud.get("usage")
+        if usage:
+            est = (
+                f" (~{usage['estimated_hours_remaining']}h remaining)"
+                if usage.get("estimated_hours_remaining") is not None
+                else ""
+            )
+            lines.append(
+                f"- Compute Units: {usage['balance']:.2f} CU | Rate: {usage['rate_hourly']:.2f}/hr{est} | Active: {usage['assignments_count']}"
+            )
+        renewal = cloud.get("renewal") or {}
+        if renewal.get("next_renewal_date"):
+            lines.append(
+                f"- Next Monthly Grant: {renewal['next_renewal_date']} "
+                f"(in {renewal['days_until_renewal']} days; day {renewal['billing_day']} of month, +{renewal.get('monthly_grant_units', 200)} CU)"
+            )
+        exp = renewal.get("next_expiring")
+        if exp:
+            src_tag = (
+                "recorded"
+                if exp.get("source") == "recorded"
+                else "estimated via 90-day FIFO"
+            )
+            lines.append(
+                f"- Soonest Expiring Units: {exp['units']:.2f} CU on {exp['expires_at']} "
+                f"(in {exp['days_until_expiry']} days; {src_tag})"
+            )
+        if cloud.get("eligible_gpus") or cloud.get("eligible_tpus"):
+            lines.append(
+                f"- Eligible Accelerators: GPUs={cloud.get('eligible_gpus')}, TPUs={cloud.get('eligible_tpus')}"
+            )
+        assignments = cloud.get("assignments") or []
+        if assignments:
+            for a in assignments:
+                label = f"{a['name']} " if a.get("name") else ""
+                kstat = a.get("kernel_status", "ready")
+                spec_bits: list[str] = []
+                sp = a.get("specs") or {}
+                if sp.get("gpu_name") and sp.get("gpu_vram_total_gb") is not None:
+                    spec_bits.append(
+                        f"GPU={sp['gpu_name']} ({sp.get('gpu_vram_used_gb', 0)}/{sp['gpu_vram_total_gb']} GB VRAM)"
+                    )
+                if sp.get("ram_total_gb") is not None:
+                    spec_bits.append(
+                        f"RAM={sp.get('ram_used_gb', 0)}/{sp['ram_total_gb']} GB"
+                    )
+                if sp.get("cpu_count") is not None:
+                    spec_bits.append(f"{sp['cpu_count']} vCPU")
+                if sp.get("disk_total_gb") is not None:
+                    spec_bits.append(
+                        f"Disk={sp.get('disk_used_gb', 0)}/{sp['disk_total_gb']} GB"
+                    )
+                spec_str = f" | {'; '.join(spec_bits)}" if spec_bits else ""
+                lines.append(
+                    f"  - Runtime {label}({a['hardware']} / {a['shape']} | kernel={kstat}{spec_str}): {a['endpoint']}"
+                )
+        else:
+            lines.append(
+                "- Cloud Runtimes: None active (calling run_colab_code / run_colab_notebook will auto-provision one)"
+            )
+        if cloud.get("error"):
+            lines.append(f"- Cloud Warning: {cloud['error']}")
+    else:
+        lines.append(
+            "- Google Account: Not signed in yet (open Colab Monitor panel to sign in with Google OAuth)."
+        )
+
+    if snapshot.get("notice"):
+        lines.append(f"- Notice: {snapshot['notice']}")
+    return "\n".join(lines)
+
+
+def format_exec_summary(res: dict[str, Any]) -> str:
+    status = "OK" if res.get("ok") else "ERROR"
+    meta_flags = []
+    if res.get("auto_created"):
+        meta_flags.append("auto-created")
+    if res.get("auto_stopped"):
+        meta_flags.append("auto-stopped")
+    flag_str = f" [{', '.join(meta_flags)}]" if meta_flags else ""
+
+    lines = [
+        f"Colab Direct Execution ({status}) | Session: {res.get('session')} "
+        f"({res.get('hardware')} / {res.get('shape')}) | {res.get('elapsed_seconds')}s{flag_str}"
+    ]
+    if "exit_code" in res:
+        lines.append(f"Exit Code: {res['exit_code']}")
+    if res.get("stdout"):
+        lines.append(f"\n--- stdout ---\n{res['stdout']}")
+    if res.get("display"):
+        lines.append(f"\n--- display ---\n{res['display']}")
+    if res.get("stderr"):
+        lines.append(f"\n--- stderr ---\n{res['stderr']}")
+    if res.get("images"):
+        lines.append("\n--- saved images ---")
+        for img in res["images"]:
+            lines.append(f"- {img}")
+    if res.get("errors"):
+        lines.append("\n--- error ---")
+        for err in res["errors"]:
+            tb = err.get("traceback")
+            if tb:
+                lines.append(tb)
+            else:
+                lines.append(f"{err.get('ename')}: {err.get('evalue')}")
+    return "\n".join(lines)
+
+
+def format_notebook_summary(res: dict[str, Any]) -> str:
+    status = "OK" if res.get("ok") else "ERROR"
+    lines = [
+        f"Colab Notebook Execution ({status}) | {res.get('executed_cells')}/{res.get('total_code_cells')} code cells "
+        f"| Session: {res.get('session')} ({res.get('hardware')}) | {res.get('elapsed_seconds')}s",
+        f"Saved notebook with outputs: {res.get('saved_path')}",
+    ]
+    for c in res.get("cells") or []:
+        c_status = "OK" if c["ok"] else "ERROR"
+        title = f" ({c['title']})" if c.get("title") else ""
+        lines.append(f"\n[Cell {c['cell_index']}{title}] {c_status}")
+        if c.get("stdout"):
+            lines.append(c["stdout"].rstrip())
+        if c.get("display"):
+            lines.append(c["display"].rstrip())
+        if c.get("stderr"):
+            lines.append(f"[stderr] {c['stderr'].rstrip()}")
+        if c.get("images"):
+            lines.append(f"[images] {', '.join(c['images'])}")
+        if c.get("errors"):
+            for err in c["errors"]:
+                lines.append(
+                    err.get("traceback") or f"{err.get('ename')}: {err.get('evalue')}"
+                )
+    return "\n".join(lines)
