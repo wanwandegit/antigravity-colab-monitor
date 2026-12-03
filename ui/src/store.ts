@@ -27,6 +27,9 @@ export const state: AppState = {
   settingsBillingDayDraft: 0,
   settingsMonthlyGrantDraft: 200,
   settingsPricingUrlDraft: "",
+  settingsIdleAlertDraft: 20,
+  settingsLowBalanceDraft: 20,
+  settingsHistoryLimitDraft: 10,
 
   authUrl: null,
   authBusy: false,
@@ -64,6 +67,16 @@ export const state: AppState = {
   consoleRunning: false,
   lastExecResult: null,
   lastExecError: null,
+  showConsoleHistory: true,
+
+  showFileBrowser: false,
+  filesPath: "/content",
+  filesSession: null,
+  filesEntries: [],
+  filesLoading: false,
+  filesError: null,
+  confirmingDeleteFile: null,
+  deletingFile: null,
 };
 
 export function escapeHtml(value: unknown): string {
@@ -103,6 +116,14 @@ export function formatTtl(sec: number): string {
   const hrs = Math.floor(mins / 60);
   const rem = mins % 60;
   return rem > 0 ? `${hrs}h ${rem}m` : `${hrs}h`;
+}
+
+export function formatBytes(bytes: number | null | undefined): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes)) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 export function getHardwareRef(snap: Snapshot | null, hw: string): HardwareSpecRef {

@@ -5,6 +5,7 @@ import asyncio
 import logging
 import os
 import sys
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -16,6 +17,10 @@ SERVER_DIR = Path(__file__).resolve().parent
 if str(SERVER_DIR) not in sys.path:
     sys.path.insert(0, str(SERVER_DIR))
 
+from alerts import (  # noqa: E402
+    evaluate_alerts,
+    mark_endpoint_active,
+)
 from auth_adapter import (  # noqa: E402
     StateStore,
     begin_oauth_flow,
@@ -49,8 +54,16 @@ from renewal import (  # noqa: E402
 )
 from settings import (  # noqa: E402
     ALLOWED_POLL_INTERVALS,
+    MAX_CONSOLE_HISTORY_LIMIT,
+    MAX_IDLE_ALERT_MINUTES,
+    MAX_LOW_BALANCE_THRESHOLD,
+    MAX_MONTHLY_GRANT_UNITS,
+    MIN_CONSOLE_HISTORY_LIMIT,
+    MIN_MONTHLY_GRANT_UNITS,
     PLUGIN_ROOT,
+    append_console_history,
     collect_preferences,
+    get_console_history,
     get_data_dir,
     load_settings,
     save_settings,
@@ -288,11 +301,19 @@ def _collect_snapshot(
     settings = load_settings()
     update_info = collect_update_info(settings, force_check=force_update_check)
     prefs = collect_preferences(settings)
+    alerts = evaluate_alerts(
+        cloud.get("assignments") or [],
+        cloud.get("usage"),
+        prefs,
+    )
+    history = get_console_history(settings)
     final_notice = notice or auto_notice
     return {
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "cloud": cloud,
         "preferences": prefs,
+        "alerts": alerts,
+        "console_history": history,
         "update": update_info,
         "notice": final_notice,
     }
@@ -394,7 +415,7 @@ async def check_colab_monitor_update() -> types.CallToolResult:
 @mcp.tool(
     name="update_colab_monitor_settings",
     title="Update Colab Monitor Settings",
-    description="Persist user preferences for the Colab Monitor dashboard (polling interval, default accelerator, billing day & monthly grant, auto update check, custom pricing URL, or reset observed rates).",
+    description="Persist user preferences for the Colab Monitor dashboard (polling interval, default accelerator, billing day & monthly grant, idle/low-balance alerts, console history limit, auto update check, custom pricing URL, or cache resets).",
     meta=APP_ONLY_META,
 )
 async def update_colab_monitor_settings(
@@ -404,7 +425,11 @@ async def update_colab_monitor_settings(
     billing_day: Optional[int] = None,
     monthly_grant_units: Optional[int] = None,
     pricing_url: Optional[str] = None,
+    idle_alert_minutes: Optional[int] = None,
+    low_balance_threshold: Optional[float] = None,
+    console_history_limit: Optional[int] = None,
     reset_observed_rates: bool = False,
+    clear_console_history: bool = False,
 ) -> types.CallToolResult:
     if poll_interval_seconds is not None:
         val = int(poll_interval_seconds)
@@ -415,6 +440,34 @@ async def update_colab_monitor_settings(
         day = int(billing_day)
         if day < 0 or day > 31:
             return _error_result("发放日必须在 1 到 31 之间（或 0 清除）")
+
+    if monthly_grant_units is not None:
+        mg = int(monthly_grant_units)
+        if mg < MIN_MONTHLY_GRANT_UNITS or mg > MAX_MONTHLY_GRANT_UNITS:
+            return _error_result(
+                f"每月发放额度必须在 {MIN_MONTHLY_GRANT_UNITS} 到 {MAX_MONTHLY_GRANT_UNITS} CU 之间"
+            )
+
+    if idle_alert_minutes is not None:
+        idle_m = int(idle_alert_minutes)
+        if idle_m < 0 or idle_m > MAX_IDLE_ALERT_MINUTES:
+            return _error_result(
+                f"闲置预警时长必须在 0（关闭）到 {MAX_IDLE_ALERT_MINUTES} 分钟之间"
+            )
+
+    if low_balance_threshold is not None:
+        low_b = float(low_balance_threshold)
+        if low_b < 0 or low_b > MAX_LOW_BALANCE_THRESHOLD:
+            return _error_result(
+                f"余额预警阈值必须在 0（关闭）到 {int(MAX_LOW_BALANCE_THRESHOLD)} CU 之间"
+            )
+
+    if console_history_limit is not None:
+        hl = int(console_history_limit)
+        if hl < MIN_CONSOLE_HISTORY_LIMIT or hl > MAX_CONSOLE_HISTORY_LIMIT:
+            return _error_result(
+                f"控制台执行历史条数必须在 {MIN_CONSOLE_HISTORY_LIMIT} 到 {MAX_CONSOLE_HISTORY_LIMIT} 之间"
+            )
 
     normalized_url: Optional[str] = None
     if pricing_url is not None:
@@ -440,16 +493,28 @@ async def update_colab_monitor_settings(
             else:
                 settings["billing_day"] = d
                 settings["billing_day_source"] = "manual"
-        if monthly_grant_units is not None and int(monthly_grant_units) > 0:
+        if monthly_grant_units is not None:
             settings["monthly_grant_units"] = int(monthly_grant_units)
         if pricing_url is not None:
             if normalized_url is None:
                 settings.pop("pricing_url", None)
             else:
                 settings["pricing_url"] = normalized_url
+        if idle_alert_minutes is not None:
+            settings["idle_alert_minutes"] = int(idle_alert_minutes)
+        if low_balance_threshold is not None:
+            settings["low_balance_threshold"] = round(float(low_balance_threshold), 2)
+        if console_history_limit is not None:
+            hl_val = int(console_history_limit)
+            settings["console_history_limit"] = hl_val
+            if isinstance(settings.get("console_history"), list):
+                settings["console_history"] = settings["console_history"][:hl_val]
         if reset_observed_rates:
             settings.pop("observed_rates", None)
             notes.append("已清空实测费率缓存")
+        if clear_console_history:
+            settings["console_history"] = []
+            notes.append("已清空控制台执行历史")
         return notes
 
     _, notes = await asyncio.to_thread(update_settings, _mutate)
@@ -516,6 +581,7 @@ async def create_colab_runtime(
     except Exception as exc:
         return _error_result(str(exc))
 
+    mark_endpoint_active(s.endpoint)
     await _report_progress(ctx, 1.0, 1.0, f"实例 {s.name} 已就绪")
     hw_label = hardware_label(s.accelerator)
     shape_label = shape_display_label(s.machine_shape)
@@ -598,6 +664,7 @@ async def stop_colab_runtime(endpoint_or_name: str) -> types.CallToolResult:
 async def restart_colab_kernel(session: str = "") -> types.CallToolResult:
     try:
         s = await asyncio.to_thread(engine.restart_kernel, session=session)
+        mark_endpoint_active(s.endpoint)
         return _tool_result(
             await asyncio.to_thread(
                 _collect_snapshot, f"已重启云端内核：{s.name} ({s.endpoint})"
@@ -949,10 +1016,16 @@ async def set_billing_day(
         return _error_result("请输入 1 到 31 之间的整数日期（或 0 清除）")
     if day < 0 or day > 31:
         return _error_result("日期必须在 1 到 31 之间（或 0 清除）")
+    try:
+        mg_val = int(monthly_grant_units)
+    except (TypeError, ValueError):
+        return _error_result("每月发放额度必须为正整数")
+    if mg_val < 0 or mg_val > MAX_MONTHLY_GRANT_UNITS:
+        return _error_result(f"每月发放额度必须在 1 到 {MAX_MONTHLY_GRANT_UNITS} CU 之间")
 
     def _mutate(settings: dict[str, Any]) -> int:
-        if monthly_grant_units and int(monthly_grant_units) > 0:
-            settings["monthly_grant_units"] = int(monthly_grant_units)
+        if mg_val > 0:
+            settings["monthly_grant_units"] = mg_val
         if day == 0:
             settings.pop("billing_day", None)
             settings.pop("billing_day_source", None)
@@ -995,6 +1068,30 @@ async def app_run_colab_code(
             auto_stop=False,
             timeout=180.0,
             include_image_preview=True,
+        )
+        if res.get("endpoint"):
+            mark_endpoint_active(str(res["endpoint"]))
+        preview_bits = [
+            str(res.get("stdout") or "").strip(),
+            str(res.get("display") or "").strip(),
+            str(res.get("stderr") or "").strip(),
+        ]
+        if res.get("errors"):
+            first_err = res["errors"][0]
+            preview_bits.append(f"{first_err.get('ename')}: {first_err.get('evalue')}")
+        preview_text = " | ".join(b for b in preview_bits if b)[:300]
+        await asyncio.to_thread(
+            append_console_history,
+            {
+                "id": uuid.uuid4().hex[:10],
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "code": code,
+                "session": res.get("session") or session,
+                "hardware": res.get("hardware") or accelerator or "CPU",
+                "ok": bool(res.get("ok")),
+                "elapsed_seconds": res.get("elapsed_seconds"),
+                "output_preview": preview_text,
+            },
         )
         snapshot = await asyncio.to_thread(_collect_snapshot)
         await _report_progress(ctx, 1.0, 1.0, "执行完成")

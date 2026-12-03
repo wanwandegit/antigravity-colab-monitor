@@ -73,6 +73,18 @@ def format_summary(snapshot: dict[str, Any]) -> str:
             )
         if cloud.get("error"):
             lines.append(f"- Cloud Warning: {cloud['error']}")
+
+        alerts = snapshot.get("alerts") or {}
+        low_bal = alerts.get("low_balance") or {}
+        if low_bal.get("active"):
+            lines.append(
+                f"- Low Balance Alert: {low_bal['balance']:.2f} CU <= threshold {low_bal['threshold']:.2f} CU"
+            )
+        for idle_item in alerts.get("idle_runtimes") or []:
+            lbl = idle_item.get("name") or idle_item.get("endpoint")
+            lines.append(
+                f"- Idle Runtime Alert: {lbl} ({idle_item.get('hardware')}) idle for {idle_item.get('idle_minutes')} min"
+            )
     else:
         lines.append(
             "- Google Account: Not signed in yet (open Colab Monitor panel to sign in with Google OAuth)."

@@ -32,25 +32,33 @@ function renderRenewalBar(snap: Snapshot): string {
           `<option value="${d}" ${r.billing_day === d ? "selected" : ""}>每月 ${d} 日</option>`
       )
       .join("");
-    const grantPresets = [100, 200, 500];
-    if (!grantPresets.includes(monthlyUnits)) grantPresets.push(monthlyUnits);
-    grantPresets.sort((a, b) => a - b);
-    const grantOpts = grantPresets
-      .map(
-        (u) =>
-          `<option value="${u}" ${monthlyUnits === u ? "selected" : ""}>+${u} CU/月</option>`
-      )
-      .join("");
     return `
       <div class="renewal-bar">
         <div class="renewal-edit">
-          <span class="tiny-label">发放周期：</span>
+          <span class="tiny-label">自然月同号：</span>
           <select id="billing-day-select" class="select-input">
             ${dayOpts}
           </select>
-          <select id="billing-grant-select" class="select-input">
-            ${grantOpts}
-          </select>
+          <div class="inline-num-wrap">
+            <span class="tiny-label">+</span>
+            <input
+              id="billing-grant-input"
+              class="code-input num-input-sm"
+              type="number"
+              min="1"
+              max="100000"
+              step="10"
+              list="billing-grant-presets"
+              value="${monthlyUnits}"
+              ${state.savingBillingDay ? "disabled" : ""}
+            />
+            <datalist id="billing-grant-presets">
+              <option value="100"></option>
+              <option value="200"></option>
+              <option value="500"></option>
+            </datalist>
+            <span class="tiny-label">CU/月</span>
+          </div>
           <button id="btn-save-billing" class="btn btn-primary btn-sm" ${state.savingBillingDay ? "disabled" : ""}>保存</button>
           ${
             r.billing_day
@@ -460,18 +468,24 @@ export function renderOverviewTab(snap: Snapshot): string {
                 state.probingEndpoint === a.endpoint ||
                 (a.name && state.probingEndpoint === a.name);
               const kStatus = a.kernel_status || "ready";
-              const kPillClass =
-                kStatus === "busy"
-                  ? "pill-warn"
-                  : kStatus === "idle"
-                  ? "pill-ok"
-                  : "pill-muted";
-              const kLabel =
-                kStatus === "busy"
-                  ? `执行中${a.running_task ? ` · ${a.running_task}` : ""}`
-                  : kStatus === "idle"
-                  ? "内核空闲"
-                  : "已分配";
+              const idleMins = a.idle_minutes ?? 0;
+              const isIdleAlert = Boolean(a.is_idle_alert);
+              const kPillClass = isIdleAlert
+                ? "pill-danger"
+                : kStatus === "busy"
+                ? "pill-warn"
+                : kStatus === "idle"
+                ? "pill-ok"
+                : "pill-muted";
+              const idleSuffix =
+                kStatus !== "busy" && idleMins >= 1 ? ` · ${idleMins}m` : "";
+              const kLabel = isIdleAlert
+                ? `已空闲 ${idleMins} 分钟 · 建议停机`
+                : kStatus === "busy"
+                ? `执行中${a.running_task ? ` · ${a.running_task}` : ""}`
+                : kStatus === "idle"
+                ? `内核空闲${idleSuffix}`
+                : `已分配${idleSuffix}`;
               const targetKey = a.name || a.endpoint;
               const isCopied = state.copiedKey === a.endpoint;
 
@@ -481,7 +495,7 @@ export function renderOverviewTab(snap: Snapshot): string {
                   : null;
 
               return `
-                <div class="runtime-card ${hardwareAccentClass(a.hardware)}">
+                <div class="runtime-card ${hardwareAccentClass(a.hardware)} ${isIdleAlert ? "runtime-card-idle-alert" : ""}">
                   <div class="runtime-head">
                     <div class="item-top">
                       <span class="hw-badge ${hardwareBadgeClass(a.hardware)}">${escapeHtml(a.hardware)}</span>
@@ -525,6 +539,9 @@ export function renderOverviewTab(snap: Snapshot): string {
                           <div class="controls">
                             <button class="btn btn-secondary btn-sm" data-use-console="${escapeHtml(targetKey)}" title="在直连控制台运行代码">
                               ${ICONS.terminal}<span>控制台</span>
+                            </button>
+                            <button class="btn btn-ghost btn-sm" data-open-files="${escapeHtml(targetKey)}" title="查看此服务器上的 /content 文件列表">
+                              ${ICONS.folder}<span>文件</span>
                             </button>
                             <button class="btn btn-ghost btn-sm" data-inspect-runtime="${escapeHtml(targetKey)}" ${isProbing ? "disabled" : ""} title="检测实时显存 / 内存 / 磁盘占用">
                               ${ICONS.chip}<span>${isProbing ? "检测中..." : "刷新硬件"}</span>
@@ -647,6 +664,40 @@ export function renderOverviewTab(snap: Snapshot): string {
     expiryInlineHtml = `<button id="btn-inline-set-billing" class="expiry-inline expiry-link">设置发放日以估算过期</button>`;
   }
 
+  const alerts = snap.alerts;
+  const alertItems: string[] = [];
+  if (alerts?.low_balance?.active && alerts.low_balance.balance !== null) {
+    alertItems.push(`
+      <div class="alert-banner alert-danger">
+        <div class="alert-banner-text">
+          ${ICONS.alert}
+          <span><strong>余额预警：</strong>当前仅剩 <strong>${alerts.low_balance.balance.toFixed(2)} CU</strong>（≤ 预警阈值 ${alerts.low_balance.threshold} CU）</span>
+        </div>
+        <button id="btn-alert-settings" class="link-btn">调整阈值</button>
+      </div>
+    `);
+  }
+  for (const idleItem of alerts?.idle_runtimes || []) {
+    const lbl = idleItem.name || idleItem.endpoint;
+    const rateNote =
+      idleItem.rate_hourly != null && idleItem.rate_hourly > 0
+        ? `（约 ${idleItem.rate_hourly.toFixed(2)} CU/hr 计费中）`
+        : "";
+    alertItems.push(`
+      <div class="alert-banner alert-warn">
+        <div class="alert-banner-text">
+          ${ICONS.alert}
+          <span><strong>闲置提醒：</strong><code>${escapeHtml(lbl)}</code> (${escapeHtml(idleItem.hardware)}) 已空闲 <strong>${idleItem.idle_minutes} 分钟</strong>${escapeHtml(rateNote)}</span>
+        </div>
+        <button class="btn btn-outline-danger btn-sm" data-ask-stop="${escapeHtml(idleItem.endpoint)}">停止实例</button>
+      </div>
+    `);
+  }
+  const alertsHtml =
+    alertItems.length > 0
+      ? `<div class="alerts-stack">${alertItems.join("")}</div>`
+      : "";
+
   return `
     <section class="card">
       <div class="card-head">
@@ -661,6 +712,7 @@ export function renderOverviewTab(snap: Snapshot): string {
       </div>
 
       ${cloud.error ? `<div class="inline-error">${escapeHtml(cloud.error)}</div>` : ""}
+      ${alertsHtml}
 
       <div class="kpi-grid kpi-grid-hero">
         <div class="kpi kpi-balance-hero">

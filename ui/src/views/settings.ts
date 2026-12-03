@@ -18,12 +18,6 @@ export function renderSettingsPanel(snap: Snapshot): string {
     ),
   ].join("");
 
-  const grantPresets = [100, 200, 500];
-  if (!grantPresets.includes(state.settingsMonthlyGrantDraft)) {
-    grantPresets.push(state.settingsMonthlyGrantDraft);
-  }
-  grantPresets.sort((a, b) => a - b);
-
   const pollOptions = [
     { val: 15, label: "每 15 秒" },
     { val: 30, label: "每 30 秒" },
@@ -76,7 +70,7 @@ export function renderSettingsPanel(snap: Snapshot): string {
       </div>
 
       <div class="settings-group">
-        <div class="settings-group-title">计算单元发放周期（用于 90 天过期推算）</div>
+        <div class="settings-group-title">计算单元发放周期（自然月同号发放 · 每批 90 天有效）</div>
         <div class="settings-grid">
           <div class="field-col">
             <label class="field-label" for="set-billing-day">每月发放日</label>
@@ -85,15 +79,72 @@ export function renderSettingsPanel(snap: Snapshot): string {
             </select>
           </div>
           <div class="field-col">
-            <label class="field-label" for="set-monthly-grant">每月发放额度</label>
-            <select id="set-monthly-grant" class="select-input" ${state.savingSettings ? "disabled" : ""}>
-              ${grantPresets
-                .map(
-                  (u) =>
-                    `<option value="${u}" ${state.settingsMonthlyGrantDraft === u ? "selected" : ""}>+${u} CU / 月</option>`
-                )
-                .join("")}
-            </select>
+            <label class="field-label" for="set-monthly-grant">每月发放额度 (CU)</label>
+            <div class="input-with-presets">
+              <input
+                id="set-monthly-grant"
+                class="code-input"
+                type="number"
+                min="1"
+                max="100000"
+                step="10"
+                value="${state.settingsMonthlyGrantDraft}"
+                ${state.savingSettings ? "disabled" : ""}
+              />
+              <div class="preset-mini-row">
+                <button type="button" class="preset-chip" data-preset-grant="100" ${state.savingSettings ? "disabled" : ""}>100</button>
+                <button type="button" class="preset-chip" data-preset-grant="200" ${state.savingSettings ? "disabled" : ""}>200</button>
+                <button type="button" class="preset-chip" data-preset-grant="500" ${state.savingSettings ? "disabled" : ""}>500</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="settings-group">
+        <div class="settings-group-title">闲置预警、余额预警与执行历史</div>
+        <div class="settings-grid settings-grid-3">
+          <div class="field-col">
+            <label class="field-label" for="set-idle-alert">闲置防忘关预警 (分钟)</label>
+            <input
+              id="set-idle-alert"
+              class="code-input"
+              type="number"
+              min="0"
+              max="1440"
+              step="5"
+              value="${state.settingsIdleAlertDraft}"
+              ${state.savingSettings ? "disabled" : ""}
+            />
+            <span class="tiny-label">0 表示关闭，默认 20 分钟</span>
+          </div>
+          <div class="field-col">
+            <label class="field-label" for="set-low-balance">低余额预警阈值 (CU)</label>
+            <input
+              id="set-low-balance"
+              class="code-input"
+              type="number"
+              min="0"
+              max="100000"
+              step="5"
+              value="${state.settingsLowBalanceDraft}"
+              ${state.savingSettings ? "disabled" : ""}
+            />
+            <span class="tiny-label">0 表示关闭，默认 20 CU</span>
+          </div>
+          <div class="field-col">
+            <label class="field-label" for="set-history-limit">控制台历史条数 (1~50)</label>
+            <input
+              id="set-history-limit"
+              class="code-input"
+              type="number"
+              min="1"
+              max="50"
+              step="1"
+              value="${state.settingsHistoryLimitDraft}"
+              ${state.savingSettings ? "disabled" : ""}
+            />
+            <span class="tiny-label">自动持久化到本地，默认 10 条</span>
           </div>
         </div>
       </div>
@@ -114,11 +165,11 @@ export function renderSettingsPanel(snap: Snapshot): string {
         <div class="card-head">
           <div class="item-top">
             <span class="settings-group-title">版本与更新</span>
-            <span class="tag">v${escapeHtml(upd?.current_version || "0.4.0")}</span>
+            <span class="tag">v${escapeHtml(upd?.current_version || "0.5.0")}</span>
             ${updateStatusHtml}
           </div>
           <button id="btn-check-update" class="btn btn-secondary btn-sm" ${state.checkingUpdate ? "disabled" : ""}>
-            ${state.checkingUpdate ? "检查中..." : "立即检查更新"}
+            ${checkingUpdateLabel()}
           </button>
         </div>
         <label class="checkbox-label">
@@ -140,9 +191,14 @@ export function renderSettingsPanel(snap: Snapshot): string {
         <div class="settings-group settings-danger-group">
           <div class="settings-group-title">账号与本地缓存</div>
           <div class="create-row create-footer">
-            <button id="btn-reset-observed" class="btn btn-ghost btn-sm" ${state.savingSettings ? "disabled" : ""}>
-              重置实测费率缓存
-            </button>
+            <div class="controls">
+              <button id="btn-reset-observed" class="btn btn-ghost btn-sm" ${state.savingSettings ? "disabled" : ""}>
+                重置实测费率缓存
+              </button>
+              <button id="btn-clear-history-settings" class="btn btn-ghost btn-sm" ${state.savingSettings ? "disabled" : ""}>
+                清空执行历史
+              </button>
+            </div>
             ${
               state.confirmingSignOut
                 ? `
@@ -167,6 +223,10 @@ export function renderSettingsPanel(snap: Snapshot): string {
       </div>
     </section>
   `;
+}
+
+function checkingUpdateLabel(): string {
+  return state.checkingUpdate ? "检查中..." : "立即检查更新";
 }
 
 export function renderUpdatePopup(snap: Snapshot | null): string {

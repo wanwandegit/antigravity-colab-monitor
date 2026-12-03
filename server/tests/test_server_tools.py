@@ -51,13 +51,28 @@ async def test_update_settings_validation_and_persistence(isolated_data_dir, mon
     )
     assert bad_http.is_error is True
 
+    bad_grant = await server.update_colab_monitor_settings(monthly_grant_units=0)
+    assert bad_grant.is_error is True
+
+    bad_idle = await server.update_colab_monitor_settings(idle_alert_minutes=-1)
+    assert bad_idle.is_error is True
+
+    bad_low = await server.update_colab_monitor_settings(low_balance_threshold=-5.0)
+    assert bad_low.is_error is True
+
+    bad_hist = await server.update_colab_monitor_settings(console_history_limit=100)
+    assert bad_hist.is_error is True
+
     ok = await server.update_colab_monitor_settings(
         poll_interval_seconds=30,
         default_accelerator="l4",
         auto_check_updates=False,
         billing_day=15,
-        monthly_grant_units=500,
+        monthly_grant_units=350,
         pricing_url="https://mirror.example/pricing.json",
+        idle_alert_minutes=30,
+        low_balance_threshold=25.5,
+        console_history_limit=15,
     )
     assert not ok.is_error
     saved = settings_mod.load_settings()
@@ -65,8 +80,18 @@ async def test_update_settings_validation_and_persistence(isolated_data_dir, mon
     assert saved["default_accelerator"] == "L4"
     assert saved["auto_check_updates"] is False
     assert saved["billing_day"] == 15
-    assert saved["monthly_grant_units"] == 500
+    assert saved["monthly_grant_units"] == 350
     assert saved["pricing_url"] == "https://mirror.example/pricing.json"
+    assert saved["idle_alert_minutes"] == 30
+    assert saved["low_balance_threshold"] == 25.5
+    assert saved["console_history_limit"] == 15
+
+    # Clear console history works cleanly
+    settings_mod.append_console_history({"id": "a", "code": "print(1)", "ok": True})
+    assert len(settings_mod.get_console_history(settings_mod.load_settings())) == 1
+    cleared = await server.update_colab_monitor_settings(clear_console_history=True)
+    assert not cleared.is_error
+    assert settings_mod.get_console_history(settings_mod.load_settings()) == []
 
 
 @pytest.mark.asyncio

@@ -21,7 +21,7 @@ import { renderOnboarding } from "./views/onboarding.js";
 import { renderOverviewTab } from "./views/overview.js";
 import { renderSettingsPanel, renderUpdatePopup } from "./views/settings.js";
 
-const app = new App({ name: "Colab Monitor", version: "0.4.0" }, {});
+const app = new App({ name: "Colab Monitor", version: "0.5.0" }, {});
 
 function showToast(msg: string, type: "info" | "error" | "success" = "info") {
   state.toastMessage = msg;
@@ -116,6 +116,9 @@ function openSettingsDrawer() {
   state.settingsBillingDayDraft = renewal?.billing_day ?? 0;
   state.settingsMonthlyGrantDraft = renewal?.monthly_grant_units ?? 200;
   state.settingsPricingUrlDraft = prefs?.pricing_url || "";
+  state.settingsIdleAlertDraft = prefs?.idle_alert_minutes ?? 20;
+  state.settingsLowBalanceDraft = prefs?.low_balance_threshold ?? 20;
+  state.settingsHistoryLimitDraft = prefs?.console_history_limit ?? 10;
   state.confirmingSignOut = false;
   state.showSettings = true;
   render();
@@ -170,35 +173,159 @@ async function refreshNow(silent = false) {
   }
 }
 
-async function handleSaveSettings(resetObserved = false) {
+async function handleSaveSettings(
+  opts: { resetObserved?: boolean; clearHistory?: boolean } = {}
+) {
   if (state.savingSettings) return;
+  const { resetObserved = false, clearHistory = false } = opts;
+
+  if (!resetObserved && !clearHistory) {
+    if (
+      !Number.isFinite(state.settingsMonthlyGrantDraft) ||
+      state.settingsMonthlyGrantDraft < 1 ||
+      state.settingsMonthlyGrantDraft > 100000
+    ) {
+      showToast("每月发放额度需为 1 ~ 100000 之间的正整数", "error");
+      return;
+    }
+    if (
+      !Number.isFinite(state.settingsIdleAlertDraft) ||
+      state.settingsIdleAlertDraft < 0 ||
+      state.settingsIdleAlertDraft > 1440
+    ) {
+      showToast("闲置预警时长需在 0 ~ 1440 分钟之间", "error");
+      return;
+    }
+    if (
+      !Number.isFinite(state.settingsLowBalanceDraft) ||
+      state.settingsLowBalanceDraft < 0 ||
+      state.settingsLowBalanceDraft > 100000
+    ) {
+      showToast("低余额预警阈值需在 0 ~ 100000 CU 之间", "error");
+      return;
+    }
+    if (
+      !Number.isFinite(state.settingsHistoryLimitDraft) ||
+      state.settingsHistoryLimitDraft < 1 ||
+      state.settingsHistoryLimitDraft > 50
+    ) {
+      showToast("控制台历史条数需在 1 ~ 50 之间", "error");
+      return;
+    }
+  }
+
   state.savingSettings = true;
   render();
   try {
+    const args: Record<string, unknown> = {
+      reset_observed_rates: resetObserved,
+      clear_console_history: clearHistory,
+    };
+    if (!resetObserved && !clearHistory) {
+      args.poll_interval_seconds = state.settingsPollDraft;
+      args.default_accelerator = state.settingsDefaultHwDraft;
+      args.auto_check_updates = state.settingsAutoUpdateDraft;
+      args.billing_day = state.settingsBillingDayDraft;
+      args.monthly_grant_units = Math.round(state.settingsMonthlyGrantDraft);
+      args.pricing_url = state.settingsPricingUrlDraft.trim();
+      args.idle_alert_minutes = Math.round(state.settingsIdleAlertDraft);
+      args.low_balance_threshold = state.settingsLowBalanceDraft;
+      args.console_history_limit = Math.round(state.settingsHistoryLimitDraft);
+    }
+
     const res = await app.callServerTool({
       name: "update_colab_monitor_settings",
-      arguments: {
-        poll_interval_seconds: state.settingsPollDraft,
-        default_accelerator: state.settingsDefaultHwDraft,
-        auto_check_updates: state.settingsAutoUpdateDraft,
-        billing_day: state.settingsBillingDayDraft,
-        monthly_grant_units: state.settingsMonthlyGrantDraft,
-        pricing_url: state.settingsPricingUrlDraft.trim(),
-        reset_observed_rates: resetObserved,
-      },
+      arguments: args,
     });
     const sc: any = res.structuredContent;
     if (res.isError || sc?.ok === false) {
       showToast(sc?.error || "保存设置失败", "error");
     } else {
-      state.createHwDraft = state.settingsDefaultHwDraft || "CPU";
-      if (!resetObserved) state.showSettings = false;
+      if (!resetObserved && !clearHistory) {
+        state.createHwDraft = state.settingsDefaultHwDraft || "CPU";
+        state.showSettings = false;
+      }
       applySnapshotFromResult(res);
     }
   } catch (err: any) {
     showToast(`保存设置失败: ${err?.message || err}`, "error");
   } finally {
     state.savingSettings = false;
+    render();
+  }
+}
+
+function getActiveFileSession(): string {
+  if (state.consoleTarget.startsWith("session:")) {
+    return state.consoleTarget.slice("session:".length);
+  }
+  const first = state.currentSnapshot?.cloud.assignments?.[0];
+  return first ? first.name || first.endpoint : "";
+}
+
+async function handleLoadFiles(path?: string, sessionOverride?: string) {
+  const targetSession = sessionOverride ?? getActiveFileSession();
+  if (!targetSession) {
+    state.filesEntries = [];
+    state.filesSession = null;
+    state.filesError = "当前没有运行中的云端服务器";
+    render();
+    return;
+  }
+  const nextPath = path || state.filesPath || "/content";
+  state.filesLoading = true;
+  state.filesError = null;
+  state.confirmingDeleteFile = null;
+  state.filesPath = nextPath;
+  state.filesSession = targetSession;
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: "colab_list_files",
+      arguments: { path: nextPath, session: targetSession },
+    });
+    const sc: any = res.structuredContent;
+    if (res.isError || sc?.ok === false) {
+      state.filesError = sc?.error || "读取云端文件列表失败";
+      state.filesEntries = [];
+    } else {
+      state.filesPath = sc?.path || nextPath;
+      state.filesEntries = Array.isArray(sc?.entries) ? sc.entries : [];
+    }
+  } catch (err: any) {
+    state.filesError = `读取云端文件列表失败: ${err?.message || err}`;
+    state.filesEntries = [];
+  } finally {
+    state.filesLoading = false;
+    render();
+  }
+}
+
+async function handleDeleteFile(remotePath: string) {
+  if (state.deletingFile) return;
+  const targetSession = state.filesSession || getActiveFileSession();
+  if (!targetSession) return;
+  state.deletingFile = remotePath;
+  state.confirmingDeleteFile = null;
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: "colab_delete_file",
+      arguments: { remote_path: remotePath, session: targetSession },
+    });
+    const sc: any = res.structuredContent;
+    if (res.isError || sc?.ok === false) {
+      showToast(sc?.error || "删除云端文件失败", "error");
+    } else {
+      showToast(`已删除 ${remotePath}`, "success");
+      state.deletingFile = null;
+      await handleLoadFiles(state.filesPath, targetSession);
+      return;
+    }
+  } catch (err: any) {
+    showToast(`删除云端文件失败: ${err?.message || err}`, "error");
+  } finally {
+    state.deletingFile = null;
     render();
   }
 }
@@ -687,10 +814,19 @@ function bindEvents() {
     render();
   });
   document.getElementById("btn-save-settings")?.addEventListener("click", () => {
-    void handleSaveSettings(false);
+    void handleSaveSettings();
   });
   document.getElementById("btn-reset-observed")?.addEventListener("click", () => {
-    void handleSaveSettings(true);
+    void handleSaveSettings({ resetObserved: true });
+  });
+  document.getElementById("btn-clear-history-settings")?.addEventListener("click", () => {
+    void handleSaveSettings({ clearHistory: true });
+  });
+  document.getElementById("btn-alert-settings")?.addEventListener("click", () => {
+    openSettingsDrawer();
+  });
+  document.getElementById("btn-history-settings")?.addEventListener("click", () => {
+    openSettingsDrawer();
   });
   document.getElementById("btn-check-update")?.addEventListener("click", () => {
     void handleCheckUpdate();
@@ -708,8 +844,27 @@ function bindEvents() {
   document.getElementById("set-billing-day")?.addEventListener("change", (e) => {
     state.settingsBillingDayDraft = Number((e.target as HTMLSelectElement).value);
   });
-  document.getElementById("set-monthly-grant")?.addEventListener("change", (e) => {
-    state.settingsMonthlyGrantDraft = Number((e.target as HTMLSelectElement).value);
+  document.getElementById("set-monthly-grant")?.addEventListener("input", (e) => {
+    state.settingsMonthlyGrantDraft = Number((e.target as HTMLInputElement).value);
+  });
+  root.querySelectorAll<HTMLButtonElement>("[data-preset-grant]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const val = Number(btn.dataset.presetGrant || 0);
+      if (val > 0) {
+        state.settingsMonthlyGrantDraft = val;
+        const inp = document.getElementById("set-monthly-grant") as HTMLInputElement | null;
+        if (inp) inp.value = String(val);
+      }
+    });
+  });
+  document.getElementById("set-idle-alert")?.addEventListener("input", (e) => {
+    state.settingsIdleAlertDraft = Number((e.target as HTMLInputElement).value);
+  });
+  document.getElementById("set-low-balance")?.addEventListener("input", (e) => {
+    state.settingsLowBalanceDraft = Number((e.target as HTMLInputElement).value);
+  });
+  document.getElementById("set-history-limit")?.addEventListener("input", (e) => {
+    state.settingsHistoryLimitDraft = Number((e.target as HTMLInputElement).value);
   });
   document.getElementById("set-pricing-url")?.addEventListener("input", (e) => {
     state.settingsPricingUrlDraft = (e.target as HTMLInputElement).value;
@@ -876,11 +1031,15 @@ function bindEvents() {
     const sel = document.getElementById(
       "billing-day-select"
     ) as HTMLSelectElement | null;
-    const grantSel = document.getElementById(
-      "billing-grant-select"
-    ) as HTMLSelectElement | null;
+    const grantInp = document.getElementById(
+      "billing-grant-input"
+    ) as HTMLInputElement | null;
     const val = Number(sel?.value || 0);
-    const grantVal = Number(grantSel?.value || 0);
+    const grantVal = Math.round(Number(grantInp?.value || 0));
+    if (!Number.isFinite(grantVal) || grantVal < 1 || grantVal > 100000) {
+      showToast("每月发放额度需为 1 ~ 100000 之间的正整数", "error");
+      return;
+    }
     if (val >= 1 && val <= 31) void handleSaveBillingDay(val, grantVal);
   });
   document.getElementById("btn-clear-billing")?.addEventListener("click", () => {
@@ -889,7 +1048,82 @@ function bindEvents() {
 
   document.getElementById("console-target-select")?.addEventListener("change", (e) => {
     state.consoleTarget = (e.target as HTMLSelectElement).value;
+    state.filesSession = null;
+    state.filesEntries = [];
+    state.filesError = null;
     render();
+    if (state.showFileBrowser && state.consoleTarget.startsWith("session:")) {
+      void handleLoadFiles("/content", state.consoleTarget.slice("session:".length));
+    }
+  });
+  document.getElementById("btn-toggle-history")?.addEventListener("click", () => {
+    state.showConsoleHistory = !state.showConsoleHistory;
+    render();
+  });
+  document.getElementById("btn-clear-history")?.addEventListener("click", () => {
+    void handleSaveSettings({ clearHistory: true });
+  });
+  root.querySelectorAll<HTMLButtonElement>("[data-load-history]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const idx = Number(btn.dataset.loadHistory ?? -1);
+      const entry = state.currentSnapshot?.console_history?.[idx];
+      if (entry) {
+        state.consoleCode = entry.code;
+        render();
+        document.getElementById("console-code-input")?.focus();
+      }
+    });
+  });
+
+  document.getElementById("btn-toggle-files")?.addEventListener("click", () => {
+    state.showFileBrowser = !state.showFileBrowser;
+    if (state.showFileBrowser) {
+      void handleLoadFiles(state.filesPath || "/content");
+    } else {
+      render();
+    }
+  });
+  document.getElementById("btn-files-refresh")?.addEventListener("click", () => {
+    void handleLoadFiles(state.filesPath || "/content");
+  });
+  document.getElementById("btn-files-root")?.addEventListener("click", () => {
+    void handleLoadFiles("/content");
+  });
+  document.getElementById("btn-files-up")?.addEventListener("click", () => {
+    const cur = (state.filesPath || "/content").replace(/\/+$/, "");
+    const idx = cur.lastIndexOf("/");
+    const parent = idx > 0 ? cur.slice(0, idx) : "/content";
+    void handleLoadFiles(parent);
+  });
+  root.querySelectorAll<HTMLButtonElement>("[data-open-dir]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const dir = btn.dataset.openDir;
+      if (dir) void handleLoadFiles(dir);
+    });
+  });
+  root.querySelectorAll<HTMLButtonElement>("[data-copy-path]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const p = btn.dataset.copyPath;
+      if (p) void copyText(p, `path:${p}`);
+    });
+  });
+  root.querySelectorAll<HTMLButtonElement>("[data-ask-del-file]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.confirmingDeleteFile = btn.dataset.askDelFile || null;
+      render();
+    });
+  });
+  root.querySelectorAll<HTMLButtonElement>("[data-cancel-del-file]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.confirmingDeleteFile = null;
+      render();
+    });
+  });
+  root.querySelectorAll<HTMLButtonElement>("[data-confirm-del-file]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const p = btn.dataset.confirmDelFile;
+      if (p) void handleDeleteFile(p);
+    });
   });
   document.getElementById("console-code-input")?.addEventListener("input", (e) => {
     state.consoleCode = (e.target as HTMLTextAreaElement).value;
@@ -959,6 +1193,18 @@ function bindEvents() {
         state.activeTab = "console";
         render();
         document.getElementById("console-code-input")?.focus();
+      }
+    });
+  });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-open-files]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.openFiles;
+      if (key) {
+        state.consoleTarget = `session:${key}`;
+        state.activeTab = "console";
+        state.showFileBrowser = true;
+        void handleLoadFiles("/content", key);
       }
     });
   });

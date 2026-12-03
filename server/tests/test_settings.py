@@ -68,6 +68,9 @@ def test_collect_preferences_normalizes_invalid_values():
             "default_accelerator": "  t4 ",
             "auto_check_updates": False,
             "pricing_url": " https://mirror.example/p.json ",
+            "idle_alert_minutes": -5,
+            "low_balance_threshold": 35.5,
+            "console_history_limit": 999,
         }
     )
     assert prefs == {
@@ -75,4 +78,27 @@ def test_collect_preferences_normalizes_invalid_values():
         "default_accelerator": "T4",
         "auto_check_updates": False,
         "pricing_url": "https://mirror.example/p.json",
+        "idle_alert_minutes": 20,
+        "low_balance_threshold": 35.5,
+        "console_history_limit": 10,
     }
+
+
+def test_console_history_append_and_trim(isolated_data_dir):
+    settings_mod.save_settings({"console_history_limit": 3})
+    for i in range(5):
+        settings_mod.append_console_history(
+            {
+                "id": f"id-{i}",
+                "timestamp": "2026-04-01T00:00:00+00:00",
+                "code": f"print({i})",
+                "session": "s1",
+                "hardware": "CPU",
+                "ok": True,
+                "elapsed_seconds": 0.2,
+                "output_preview": str(i),
+            }
+        )
+    saved = settings_mod.get_console_history(settings_mod.load_settings())
+    assert len(saved) == 3
+    assert [e["code"] for e in saved] == ["print(4)", "print(3)", "print(2)"]

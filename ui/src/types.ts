@@ -96,6 +96,8 @@ export interface AssignmentItem {
   estimated_specs?: HardwareSpecRef | null;
   rate_hourly?: number | null;
   rate_source?: "live" | "remote" | "bundled" | "unknown";
+  idle_minutes?: number | null;
+  is_idle_alert?: boolean;
 }
 
 export interface PreferencesInfo {
@@ -103,6 +105,46 @@ export interface PreferencesInfo {
   default_accelerator: string;
   auto_check_updates: boolean;
   pricing_url: string;
+  idle_alert_minutes: number;
+  low_balance_threshold: number;
+  console_history_limit: number;
+}
+
+export interface IdleAlertItem {
+  endpoint: string;
+  name: string | null;
+  hardware: string;
+  idle_minutes: number;
+  rate_hourly?: number | null;
+}
+
+export interface AlertsInfo {
+  low_balance: {
+    active: boolean;
+    balance: number | null;
+    threshold: number;
+  };
+  idle_runtimes: IdleAlertItem[];
+  idle_threshold_minutes: number;
+}
+
+export interface ConsoleHistoryEntry {
+  id: string;
+  timestamp: string;
+  code: string;
+  session: string;
+  hardware: string;
+  ok: boolean;
+  elapsed_seconds?: number | null;
+  output_preview?: string;
+}
+
+export interface RemoteFileEntry {
+  name: string;
+  path?: string;
+  type: "file" | "directory" | string;
+  size?: number | null;
+  last_modified?: string | null;
 }
 
 export interface UpdateInfo {
@@ -135,6 +177,8 @@ export interface Snapshot {
     assignments: AssignmentItem[];
   };
   preferences?: PreferencesInfo;
+  alerts?: AlertsInfo;
+  console_history?: ConsoleHistoryEntry[];
   update?: UpdateInfo;
   notice?: string | null;
 }
@@ -181,6 +225,9 @@ export interface AppState {
   settingsBillingDayDraft: number;
   settingsMonthlyGrantDraft: number;
   settingsPricingUrlDraft: string;
+  settingsIdleAlertDraft: number;
+  settingsLowBalanceDraft: number;
+  settingsHistoryLimitDraft: number;
 
   authUrl: string | null;
   authBusy: boolean;
@@ -217,4 +264,14 @@ export interface AppState {
   consoleRunning: boolean;
   lastExecResult: ExecResult | null;
   lastExecError: string | null;
+  showConsoleHistory: boolean;
+
+  showFileBrowser: boolean;
+  filesPath: string;
+  filesSession: string | null;
+  filesEntries: RemoteFileEntry[];
+  filesLoading: boolean;
+  filesError: string | null;
+  confirmingDeleteFile: string | null;
+  deletingFile: string | null;
 }

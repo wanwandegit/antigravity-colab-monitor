@@ -23,6 +23,15 @@ _settings_lock = threading.RLock()
 T = TypeVar("T")
 
 ALLOWED_POLL_INTERVALS = (0, 15, 30, 60)
+DEFAULT_IDLE_ALERT_MINUTES = 20
+MAX_IDLE_ALERT_MINUTES = 1440
+DEFAULT_LOW_BALANCE_THRESHOLD = 20.0
+MAX_LOW_BALANCE_THRESHOLD = 100000.0
+DEFAULT_CONSOLE_HISTORY_LIMIT = 10
+MIN_CONSOLE_HISTORY_LIMIT = 1
+MAX_CONSOLE_HISTORY_LIMIT = 50
+MIN_MONTHLY_GRANT_UNITS = 1
+MAX_MONTHLY_GRANT_UNITS = 100000
 
 
 def set_data_dir(path: Path | str) -> Path:
@@ -139,9 +148,76 @@ def collect_preferences(settings: dict[str, Any]) -> dict[str, Any]:
     default_accel = str(settings.get("default_accelerator") or "CPU").strip().upper() or "CPU"
     auto_check = bool(settings.get("auto_check_updates", True))
     pricing_url = str(settings.get("pricing_url") or "").strip()
+
+    raw_idle = settings.get("idle_alert_minutes")
+    if isinstance(raw_idle, (int, float)) and 0 <= int(raw_idle) <= MAX_IDLE_ALERT_MINUTES:
+        idle_alert_minutes = int(raw_idle)
+    else:
+        idle_alert_minutes = DEFAULT_IDLE_ALERT_MINUTES
+
+    raw_low_bal = settings.get("low_balance_threshold")
+    if (
+        isinstance(raw_low_bal, (int, float))
+        and 0.0 <= float(raw_low_bal) <= MAX_LOW_BALANCE_THRESHOLD
+    ):
+        low_balance_threshold = round(float(raw_low_bal), 2)
+    else:
+        low_balance_threshold = DEFAULT_LOW_BALANCE_THRESHOLD
+
+    raw_hist_limit = settings.get("console_history_limit")
+    if (
+        isinstance(raw_hist_limit, (int, float))
+        and MIN_CONSOLE_HISTORY_LIMIT <= int(raw_hist_limit) <= MAX_CONSOLE_HISTORY_LIMIT
+    ):
+        console_history_limit = int(raw_hist_limit)
+    else:
+        console_history_limit = DEFAULT_CONSOLE_HISTORY_LIMIT
+
     return {
         "poll_interval_seconds": poll_sec,
         "default_accelerator": default_accel,
         "auto_check_updates": auto_check,
         "pricing_url": pricing_url,
+        "idle_alert_minutes": idle_alert_minutes,
+        "low_balance_threshold": low_balance_threshold,
+        "console_history_limit": console_history_limit,
     }
+
+
+def get_console_history(settings: dict[str, Any]) -> list[dict[str, Any]]:
+    prefs = collect_preferences(settings)
+    limit = prefs["console_history_limit"]
+    raw = settings.get("console_history")
+    if not isinstance(raw, list):
+        return []
+    cleaned: list[dict[str, Any]] = []
+    for item in raw:
+        if isinstance(item, dict) and isinstance(item.get("code"), str):
+            cleaned.append(item)
+        if len(cleaned) >= limit:
+            break
+    return cleaned
+
+
+def append_console_history(entry: dict[str, Any]) -> list[dict[str, Any]]:
+    """Prepend a console execution entry and trim to the user's configured limit."""
+    sanitized = {
+        "id": str(entry.get("id") or ""),
+        "timestamp": str(entry.get("timestamp") or ""),
+        "code": str(entry.get("code") or "")[:4000],
+        "session": str(entry.get("session") or ""),
+        "hardware": str(entry.get("hardware") or "CPU"),
+        "ok": bool(entry.get("ok", True)),
+        "elapsed_seconds": entry.get("elapsed_seconds"),
+        "output_preview": str(entry.get("output_preview") or "")[:300],
+    }
+
+    def _mutate(settings: dict[str, Any]) -> list[dict[str, Any]]:
+        limit = collect_preferences(settings)["console_history_limit"]
+        existing = get_console_history(settings)
+        merged = [sanitized, *existing][:limit]
+        settings["console_history"] = merged
+        return merged
+
+    _, result = update_settings(_mutate)
+    return result
