@@ -50,7 +50,7 @@ def get_plugin_version(manifest_path: Optional[Path] = None) -> str:
                 return ver
     except (OSError, json.JSONDecodeError) as exc:
         logger.debug("Failed reading plugin manifest version: %s", exc)
-    return "0.5.0"
+    return "0.6.0"
 
 
 # Freeze the version active in memory when this MCP server process booted.

@@ -22,7 +22,7 @@ import { renderOnboarding } from "./views/onboarding.js";
 import { renderOverviewTab } from "./views/overview.js";
 import { renderSettingsPanel, renderUpdatePopup } from "./views/settings.js";
 
-const app = new App({ name: "Colab Monitor", version: "0.5.0" }, {});
+const app = new App({ name: "Colab Monitor", version: "0.6.0" }, {});
 
 function showToast(msg: string, type: "info" | "error" | "success" = "info") {
   state.toastMessage = msg;

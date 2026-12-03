@@ -2,7 +2,7 @@
   "name": "colab-monitor",
   "displayName": "Colab Monitor",
   "description": "Standalone Google Colab workbench & runtime monitor for Antigravity (no VS Code required): auto-provision CPU/GPU/TPU runtimes, execute Python/Shell/Jupyter Notebooks directly over WebSocket, sync files, and track Compute Units balance & burn rate.",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "homepage": "https://github.com/wanwandegit/antigravity-colab-monitor",
   "repository": "https://github.com/wanwandegit/antigravity-colab-monitor",
   "logo": "assets/logo.svg",
