@@ -1,0 +1,14 @@
+{
+  "name": "colab-monitor",
+  "displayName": "Colab Monitor",
+  "description": "Standalone Google Colab workbench & runtime monitor for Antigravity (no VS Code required): auto-provision CPU/GPU/TPU runtimes, execute Python/Shell/Jupyter Notebooks directly over WebSocket, sync files, and track Compute Units balance & burn rate.",
+  "version": "0.3.3",
+  "homepage": "https://github.com/wanwandegit/antigravity-colab-monitor",
+  "repository": "https://github.com/wanwandegit/antigravity-colab-monitor",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开 Colab Monitor 面板查看算力用量与直连控制台",
+    "直接用 Colab L4 GPU 帮我跑一下这个 Python 脚本/Notebook，跑完自动关机",
+    "查一下有没有忘关的 Colab 服务器，有的话帮我停掉"
+  ]
+}
