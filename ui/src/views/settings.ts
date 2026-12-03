@@ -3,6 +3,7 @@ import {
   buildHardwareOptions,
   escapeHtml,
   formatLocalTime,
+  getUpdateCommand,
   state,
 } from "../store.js";
 import type { Snapshot } from "../types.js";
@@ -174,7 +175,7 @@ export function renderSettingsPanel(snap: Snapshot): string {
         </div>
         <label class="checkbox-label">
           <input id="set-auto-update" type="checkbox" ${state.settingsAutoUpdateDraft ? "checked" : ""} ${state.savingSettings ? "disabled" : ""} />
-          <span>后台自动检查插件更新（每 12 小时，有新版本时在右下角提示）</span>
+          <span>启动 Antigravity 时静默检查更新（每 12 小时缓存），有新版本时提醒</span>
         </label>
         ${
           upd?.has_update
@@ -259,11 +260,14 @@ export function renderUpdatePopup(snap: Snapshot | null): string {
             : ""
         }
       </div>
+      <div class="update-popup-hint">
+        更新后直接重启 Antigravity，或在「自定义」管理中<strong>禁用再重新启用</strong>该插件即可生效。
+      </div>
       <div class="update-popup-actions">
         <button id="btn-popup-open" class="btn btn-primary btn-sm" data-release-url="${escapeHtml(upd.release_url)}">
           ${ICONS.external}<span>前往更新</span>
         </button>
-        <button id="btn-popup-copy-cmd" class="btn btn-secondary btn-sm">
+        <button id="btn-popup-copy-cmd" class="btn btn-secondary btn-sm" title="${escapeHtml(getUpdateCommand())}">
           ${state.copiedKey === "update_cmd" ? "已复制命令 ✓" : "复制更新命令"}
         </button>
         <button id="btn-popup-dismiss" class="link-btn" data-dismiss-ver="${escapeHtml(latest)}" ${state.dismissingUpdate ? "disabled" : ""}>

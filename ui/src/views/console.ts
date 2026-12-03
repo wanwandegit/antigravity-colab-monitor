@@ -12,22 +12,51 @@ import {
 import type { Snapshot } from "../types.js";
 
 function renderConsoleOutput(): string {
-  if (state.lastExecError) {
+  if (state.lastExecError && !state.consoleRunning) {
     return `<div class="inline-error">${escapeHtml(state.lastExecError)}</div>`;
   }
-  if (!state.lastExecResult) {
+  if (!state.lastExecResult && !state.consoleRunning) {
     return `
       <div class="terminal-empty">
-        运行结果、标准输出与 Matplotlib 图表将显示在这里。同一会话内的变量与导入会持续保留。
+        运行结果、实时流式日志与 Matplotlib 图表将显示在这里。长任务运行中可随时点击「中断执行」，同一会话内的变量与导入会持续保留。
       </div>
     `;
   }
 
   const r = state.lastExecResult;
-  const combined = buildCombinedOutput(r);
+  const combined = r
+    ? buildCombinedOutput(r)
+    : state.consoleJobStatus === "starting"
+    ? "正在连接/预热云端内核，准备实时流式输出…"
+    : "等待云端输出…";
+
+  const isRunning = state.consoleRunning;
+  const isInterrupted = !isRunning && state.consoleJobStatus === "interrupted";
+  const pillClass = isRunning
+    ? "pill-warn"
+    : isInterrupted
+    ? "pill-warn"
+    : r?.ok
+    ? "pill-ok"
+    : "pill-danger";
+  const pillLabel = isRunning
+    ? state.consoleInterrupting
+      ? "正在中断…"
+      : state.consoleJobStatus === "starting"
+      ? "连接内核中…"
+      : "实时输出中"
+    : isInterrupted
+    ? "已中断执行"
+    : r?.ok
+    ? "执行成功"
+    : "执行出错";
+
+  const hw = r?.hardware || "CPU";
+  const sess = r?.session || "初始化中";
+  const elapsed = isRunning ? state.consoleJobElapsed : r?.elapsed_seconds ?? 0;
 
   const imgsHtml =
-    r.image_previews && r.image_previews.length > 0
+    r?.image_previews && r.image_previews.length > 0
       ? `<div class="output-images">${r.image_previews
           .map(
             (im) =>
@@ -40,17 +69,23 @@ function renderConsoleOutput(): string {
     <div class="console-output">
       <div class="console-output-head">
         <div class="item-top">
-          <span class="pill ${r.ok ? "pill-ok" : "pill-danger"}">${r.ok ? "执行成功" : "执行出错"}</span>
-          <span class="hw-badge ${hardwareBadgeClass(r.hardware)}">${escapeHtml(r.hardware)}</span>
-          <span class="tiny-label">${escapeHtml(r.session)} · ${r.elapsed_seconds ?? 0}s</span>
-          ${r.auto_created ? `<span class="tag">已自动建机</span>` : ""}
+          <span id="console-live-pill" class="pill ${pillClass}">
+            ${isRunning ? `<span class="pulse-dot pulse-warn"></span>` : ""}${escapeHtml(pillLabel)}
+          </span>
+          <span class="hw-badge ${hardwareBadgeClass(hw)}">${escapeHtml(hw)}</span>
+          <span id="console-live-meta" class="tiny-label">${escapeHtml(sess)} · ${elapsed.toFixed(1)}s</span>
+          ${r?.auto_created ? `<span class="tag">已自动建机</span>` : ""}
         </div>
         <div class="controls">
-          <button id="btn-copy-output" class="link-btn">${state.copiedKey === "console_out" ? "已复制" : "复制"}</button>
-          <button id="btn-clear-output" class="link-btn">清空</button>
+          ${
+            !isRunning && r
+              ? `<button id="btn-copy-output" class="link-btn">${state.copiedKey === "console_out" ? "已复制" : "复制"}</button>
+                 <button id="btn-clear-output" class="link-btn">清空</button>`
+              : ""
+          }
         </div>
       </div>
-      <pre class="console-pre">${escapeHtml(combined)}</pre>
+      <pre id="console-live-pre" class="console-pre">${escapeHtml(combined)}</pre>
       ${imgsHtml}
     </div>
   `;
@@ -133,9 +168,9 @@ function renderFileBrowserCard(snap: Snapshot): string {
 
   let bodyHtml = "";
   if (!activeSession) {
-    bodyHtml = `<div class="tiny-label files-empty">当前没有运行中的云端服务器。先在上方运行代码或在概览页新建实例后，即可浏览服务器 <code>/content</code> 目录文件。</div>`;
+    bodyHtml = `<div class="tiny-label files-empty">当前没有运行中的云端服务器。先在上方运行代码或在概览页新建实例后，即可浏览、上传与下载服务器 <code>/content</code> 目录文件。</div>`;
   } else if (!state.showFileBrowser) {
-    bodyHtml = `<div class="tiny-label files-empty">点击右侧「浏览文件」实时查看实例 <code>${escapeHtml(activeSession)}</code> 上的目录与产物文件（权重、日志、图表等）。</div>`;
+    bodyHtml = `<div class="tiny-label files-empty">点击右侧「浏览文件」实时查看实例 <code>${escapeHtml(activeSession)}</code> 上的目录文件，支持上传文件、下载权重/日志与删除。</div>`;
   } else {
     const entries = [...(state.filesEntries || [])].sort((a, b) => {
       if (a.type === "directory" && b.type !== "directory") return -1;
@@ -159,6 +194,7 @@ function renderFileBrowserCard(snap: Snapshot): string {
               const isDir = e.type === "directory";
               const isConfirming = state.confirmingDeleteFile === fullPath;
               const isDeleting = state.deletingFile === fullPath;
+              const isDownloading = state.filesDownloadingPath === fullPath;
               const isCopied = state.copiedKey === `path:${fullPath}`;
               return `
                 <div class="file-row">
@@ -175,6 +211,15 @@ function renderFileBrowserCard(snap: Snapshot): string {
                     }
                   </div>
                   <div class="controls">
+                    <button
+                      type="button"
+                      class="icon-inline-btn"
+                      data-download-file="${escapeHtml(fullPath)}"
+                      title="${isDir ? "打包下载此目录到本机" : "下载此文件到本机"}"
+                      ${isDownloading ? "disabled" : ""}
+                    >
+                      ${isDownloading ? `<span class="tiny-label">下载中…</span>` : ICONS.download}
+                    </button>
                     <button type="button" class="icon-inline-btn" data-copy-path="${escapeHtml(fullPath)}" title="复制远程路径">
                       ${isCopied ? ICONS.check : ICONS.copy}
                     </button>
@@ -197,6 +242,38 @@ function renderFileBrowserCard(snap: Snapshot): string {
             .join("")}
         </div>`;
 
+    const pathUploadHtml = state.filesShowPathUpload
+      ? `
+        <div class="files-transfer-box">
+          <div class="tiny-label">按本机路径上传（适合 >20MB 大文件或整个文件夹）：</div>
+          <div class="auth-row">
+            <input
+              id="files-local-path-input"
+              class="code-input"
+              type="text"
+              placeholder="输入本机文件或文件夹绝对路径，如 D:\\data\\train.csv"
+              value="${escapeHtml(state.filesLocalUploadDraft)}"
+              ${state.filesUploading ? "disabled" : ""}
+            />
+            <button id="btn-files-submit-path-upload" class="btn btn-primary btn-sm" type="button" ${state.filesUploading ? "disabled" : ""}>
+              ${state.filesUploading ? "上传中…" : "上传到此目录"}
+            </button>
+          </div>
+        </div>
+      `
+      : "";
+
+    const downloadedBannerHtml = state.filesLastDownloaded
+      ? `
+        <div class="files-downloaded-bar">
+          <span class="tiny-label">已保存到：<code>${escapeHtml(state.filesLastDownloaded)}</code></span>
+          <button id="btn-copy-downloaded-path" class="link-btn" type="button">
+            ${state.copiedKey === "dl_path" ? "已复制" : "复制路径"}
+          </button>
+        </div>
+      `
+      : "";
+
     bodyHtml = `
       <div class="files-toolbar">
         <div class="files-path-bar">
@@ -212,10 +289,31 @@ function renderFileBrowserCard(snap: Snapshot): string {
               : ""
           }
         </div>
-        <button id="btn-files-refresh" class="btn btn-ghost btn-sm ${state.filesLoading ? "is-spinning" : ""}" ${state.filesLoading ? "disabled" : ""} type="button">
-          ${ICONS.refresh}<span>刷新</span>
-        </button>
+        <div class="controls">
+          <input id="files-upload-input" type="file" hidden />
+          <button id="btn-files-pick-upload" class="btn btn-secondary btn-sm" type="button" ${state.filesUploading ? "disabled" : ""} title="选择本机文件上传到当前目录（≤20MB）">
+            ${ICONS.upload}<span>${state.filesUploading ? "上传中…" : "上传文件"}</span>
+          </button>
+          <button id="btn-files-toggle-path-upload" class="btn btn-ghost btn-sm" type="button" title="按本机路径上传大文件或整个文件夹">
+            <span>${state.filesShowPathUpload ? "收起路径上传" : "大文件/目录"}</span>
+          </button>
+          <button id="btn-files-refresh" class="btn btn-ghost btn-sm ${state.filesLoading ? "is-spinning" : ""}" ${state.filesLoading ? "disabled" : ""} type="button">
+            ${ICONS.refresh}<span>刷新</span>
+          </button>
+        </div>
       </div>
+      ${pathUploadHtml}
+      <div class="files-dl-dir-row">
+        <span class="tiny-label">下载保存目录：</span>
+        <input
+          id="files-download-dir-input"
+          class="code-input files-dl-input"
+          type="text"
+          placeholder="留空默认保存到系统 Downloads 目录"
+          value="${escapeHtml(state.filesDownloadDirDraft)}"
+        />
+      </div>
+      ${downloadedBannerHtml}
       ${listHtml}
     `;
   }
@@ -310,9 +408,18 @@ export function renderConsoleTab(snap: Snapshot): string {
 
       <div class="create-row create-footer">
         <button id="btn-clear-code" class="btn btn-ghost btn-sm" ${state.consoleRunning ? "disabled" : ""}>清空代码</button>
-        <button id="btn-run-console" class="btn btn-primary btn-sm" ${state.consoleRunning ? "disabled" : ""}>
-          ${state.consoleRunning ? "正在云端执行..." : `${ICONS.play}<span>运行代码</span>`}
-        </button>
+        <div class="controls">
+          ${
+            state.consoleRunning
+              ? `<button id="btn-interrupt-console" class="btn btn-danger btn-sm" ${state.consoleInterrupting ? "disabled" : ""}>
+                  ${ICONS.stop}<span>${state.consoleInterrupting ? "正在中断…" : "中断执行"}</span>
+                </button>`
+              : ""
+          }
+          <button id="btn-run-console" class="btn btn-primary btn-sm" ${state.consoleRunning ? "disabled" : ""}>
+            ${state.consoleRunning ? "实时运行中..." : `${ICONS.play}<span>运行代码</span>`}
+          </button>
+        </div>
       </div>
 
       ${renderConsoleOutput()}

@@ -10,6 +10,7 @@ import {
   escapeHtml,
   formatLocalTime,
   getHardwareRef,
+  getUpdateCommand,
   isUserTyping,
   parseEnvDraft,
   parsePackagesDraft,
@@ -574,6 +575,95 @@ async function handleRestartKernel(endpointOrName: string) {
   }
 }
 
+function stopConsolePolling() {
+  if (state.consolePollTimer !== null) {
+    window.clearTimeout(state.consolePollTimer);
+    state.consolePollTimer = null;
+  }
+}
+
+async function pollConsoleJob(jobId: string) {
+  if (!state.consoleRunning || state.consoleJobId !== jobId) return;
+  try {
+    const res = await app.callServerTool({
+      name: "app_poll_colab_job",
+      arguments: { job_id: jobId },
+    });
+    if (state.consoleJobId !== jobId) return;
+    const sc: any = res.structuredContent;
+    if (res.isError || !sc) {
+      stopConsolePolling();
+      state.consoleRunning = false;
+      state.consoleInterrupting = false;
+      state.consoleJobStatus = "error";
+      state.lastExecError = sc?.error || "获取执行进度失败";
+      showToast(state.lastExecError, "error");
+      render();
+      return;
+    }
+
+    const prevStatus = state.consoleJobStatus;
+    state.consoleJobStatus = sc.status || "running";
+    state.consoleJobElapsed = Number(sc.elapsed_seconds ?? 0);
+    if (sc.execution) {
+      state.lastExecResult = sc.execution as ExecResult;
+    }
+
+    if (sc.finished) {
+      stopConsolePolling();
+      state.consoleRunning = false;
+      state.consoleInterrupting = false;
+      state.consoleJobId = null;
+      if (sc.error) {
+        state.lastExecError = sc.error;
+        showToast(sc.error, "error");
+      }
+      if (sc.snapshot) {
+        state.currentSnapshot = sc.snapshot as Snapshot;
+        if (state.lastExecResult?.session) {
+          state.consoleTarget = `session:${state.lastExecResult.session}`;
+        }
+      }
+      if (state.consoleJobStatus === "interrupted") {
+        showToast("已中断当前执行（内核变量已保留）", "info");
+      } else if (state.lastExecResult?.auto_created) {
+        showToast(
+          `已自动创建并连接 ${state.lastExecResult.hardware} 实例 ${state.lastExecResult.session}`,
+          "success"
+        );
+      }
+      render();
+      return;
+    }
+
+    // Update live pre + elapsed in-place if present so focus/selection isn't interrupted
+    const preEl = document.getElementById("console-live-pre");
+    const metaEl = document.getElementById("console-live-meta");
+    if (preEl && metaEl && prevStatus === state.consoleJobStatus && state.lastExecResult) {
+      const nextText = buildCombinedOutput(state.lastExecResult);
+      const nearBottom =
+        preEl.scrollHeight - preEl.scrollTop - preEl.clientHeight < 40;
+      preEl.textContent = nextText;
+      if (nearBottom) preEl.scrollTop = preEl.scrollHeight;
+      metaEl.textContent = `${state.lastExecResult.session || "初始化中"} · ${state.consoleJobElapsed.toFixed(1)}s`;
+    } else {
+      render();
+    }
+
+    state.consolePollTimer = window.setTimeout(() => {
+      void pollConsoleJob(jobId);
+    }, 600);
+  } catch (err: any) {
+    stopConsolePolling();
+    state.consoleRunning = false;
+    state.consoleInterrupting = false;
+    state.consoleJobStatus = "error";
+    state.lastExecError = `轮询执行状态失败: ${err?.message || err}`;
+    showToast(state.lastExecError, "error");
+    render();
+  }
+}
+
 async function handleRunConsoleCode() {
   if (state.consoleRunning) return;
   const textarea = document.getElementById(
@@ -599,12 +689,18 @@ async function handleRunConsoleCode() {
     accelArg = state.consoleTarget.slice("auto:".length);
   }
 
+  stopConsolePolling();
   state.consoleRunning = true;
+  state.consoleInterrupting = false;
+  state.consoleJobStatus = "starting";
+  state.consoleJobElapsed = 0;
   state.lastExecError = null;
+  state.lastExecResult = null;
   render();
+
   try {
     const res = await app.callServerTool({
-      name: "app_run_colab_code",
+      name: "app_start_colab_code",
       arguments: {
         code: trimmed,
         session: sessionArg,
@@ -613,27 +709,183 @@ async function handleRunConsoleCode() {
       },
     });
     const sc: any = res.structuredContent;
-    if (res.isError || sc?.error) {
-      state.lastExecError = sc?.error || "执行失败";
+    if (res.isError || !sc?.job_id) {
+      state.consoleRunning = false;
+      state.consoleJobStatus = "error";
+      state.lastExecError = sc?.error || "启动执行失败";
       showToast(state.lastExecError, "error");
-    } else if (sc?.execution) {
-      state.lastExecResult = sc.execution as ExecResult;
-      if (sc.snapshot) {
-        state.currentSnapshot = sc.snapshot as Snapshot;
-        state.consoleTarget = `session:${state.lastExecResult.session}`;
-      }
-      if (state.lastExecResult.auto_created) {
-        showToast(
-          `已自动创建并连接 ${state.lastExecResult.hardware} 实例 ${state.lastExecResult.session}`,
-          "success"
-        );
-      }
+      render();
+      return;
     }
+    state.consoleJobId = sc.job_id;
+    state.consoleJobStatus = sc.status || "starting";
+    if (sc.execution) {
+      state.lastExecResult = sc.execution as ExecResult;
+    }
+    render();
+    state.consolePollTimer = window.setTimeout(() => {
+      void pollConsoleJob(sc.job_id);
+    }, 350);
   } catch (err: any) {
+    state.consoleRunning = false;
+    state.consoleJobStatus = "error";
     state.lastExecError = `执行失败: ${err?.message || err}`;
     showToast(state.lastExecError, "error");
+    render();
+  }
+}
+
+async function handleInterruptConsole() {
+  if (!state.consoleRunning || !state.consoleJobId || state.consoleInterrupting) return;
+  state.consoleInterrupting = true;
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: "app_interrupt_colab_job",
+      arguments: { job_id: state.consoleJobId },
+    });
+    const sc: any = res.structuredContent;
+    if (res.isError || sc?.ok === false) {
+      state.consoleInterrupting = false;
+      showToast(sc?.error || "中断请求发送失败", "error");
+      render();
+    } else {
+      showToast("已发送中断信号 (KeyboardInterrupt)，等待内核响应…", "info");
+    }
+  } catch (err: any) {
+    state.consoleInterrupting = false;
+    showToast(`中断失败: ${err?.message || err}`, "error");
+    render();
+  }
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    parts.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
+  }
+  return btoa(parts.join(""));
+}
+
+async function handleUploadPickedFile(file: File) {
+  if (state.filesUploading) return;
+  const targetSession = state.filesSession || getActiveFileSession();
+  if (!targetSession) {
+    showToast("当前没有运行中的云端服务器", "error");
+    return;
+  }
+  if (file.size > 20 * 1024 * 1024) {
+    showToast("文件超过 20 MB，请点击「大文件/目录」按本机路径上传", "error");
+    state.filesShowPathUpload = true;
+    render();
+    return;
+  }
+
+  state.filesUploading = true;
+  render();
+  try {
+    const buf = await file.arrayBuffer();
+    const b64 = arrayBufferToBase64(buf);
+    const res = await app.callServerTool({
+      name: "app_upload_colab_file",
+      arguments: {
+        filename: file.name,
+        content_base64: b64,
+        remote_dir: state.filesPath || "/content",
+        session: targetSession,
+      },
+    });
+    const sc: any = res.structuredContent;
+    if (res.isError || sc?.ok === false) {
+      showToast(sc?.error || "上传文件失败", "error");
+    } else {
+      showToast(`已上传至 ${sc?.remote_path || file.name}`, "success");
+      state.filesUploading = false;
+      await handleLoadFiles(state.filesPath || "/content", targetSession);
+      return;
+    }
+  } catch (err: any) {
+    showToast(`上传文件失败: ${err?.message || err}`, "error");
   } finally {
-    state.consoleRunning = false;
+    state.filesUploading = false;
+    render();
+  }
+}
+
+async function handleUploadLocalPath() {
+  if (state.filesUploading) return;
+  const targetSession = state.filesSession || getActiveFileSession();
+  const localPath = state.filesLocalUploadDraft.trim();
+  if (!targetSession) {
+    showToast("当前没有运行中的云端服务器", "error");
+    return;
+  }
+  if (!localPath) {
+    showToast("请先输入本机文件或文件夹路径", "error");
+    return;
+  }
+  const baseName = localPath.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || "upload";
+  const curDir = (state.filesPath || "/content").replace(/\/+$/, "");
+  const remoteTarget = `${curDir}/${baseName}`;
+
+  state.filesUploading = true;
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: "colab_upload_file",
+      arguments: {
+        local_path: localPath,
+        remote_path: remoteTarget,
+        session: targetSession,
+        auto_create: false,
+      },
+    });
+    const sc: any = res.structuredContent;
+    if (res.isError || sc?.ok === false) {
+      showToast(sc?.error || "上传失败", "error");
+    } else {
+      state.filesLocalUploadDraft = "";
+      showToast(`已上传至 ${sc?.remote_path || remoteTarget}`, "success");
+      state.filesUploading = false;
+      await handleLoadFiles(state.filesPath || "/content", targetSession);
+      return;
+    }
+  } catch (err: any) {
+    showToast(`上传失败: ${err?.message || err}`, "error");
+  } finally {
+    state.filesUploading = false;
+    render();
+  }
+}
+
+async function handleDownloadRemoteFile(remotePath: string) {
+  if (state.filesDownloadingPath) return;
+  const targetSession = state.filesSession || getActiveFileSession();
+  if (!targetSession) return;
+  state.filesDownloadingPath = remotePath;
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: "colab_download_file",
+      arguments: {
+        remote_path: remotePath,
+        local_path: state.filesDownloadDirDraft.trim(),
+        session: targetSession,
+      },
+    });
+    const sc: any = res.structuredContent;
+    if (res.isError || sc?.ok === false) {
+      showToast(sc?.error || "下载云端文件失败", "error");
+    } else {
+      state.filesLastDownloaded = sc?.local_path || null;
+      showToast(`已下载到 ${sc?.local_path || "本机 Downloads 目录"}`, "success");
+    }
+  } catch (err: any) {
+    showToast(`下载失败: ${err?.message || err}`, "error");
+  } finally {
+    state.filesDownloadingPath = null;
     render();
   }
 }
@@ -777,6 +1029,17 @@ function render() {
       ${tabsHtml}
 
       ${
+        snap?.update?.needs_restart
+          ? `<div class="alert-banner alert-warn restart-banner">
+              <div class="alert-banner-text">
+                ${ICONS.alert}
+                <span><strong>插件已更新至 v${escapeHtml(snap.update.disk_version || snap.update.current_version)}</strong>（当前运行 v${escapeHtml(snap.update.running_version || "")}）：直接重启 Antigravity，或在「自定义」管理中<strong>禁用再重新启用</strong>该插件即可生效。</span>
+              </div>
+            </div>`
+          : ""
+      }
+
+      ${
         state.toastMessage
           ? `<div class="toast toast-${state.toastType}">${escapeHtml(state.toastMessage)}</div>`
           : ""
@@ -891,10 +1154,7 @@ function bindEvents() {
     if (url) void app.openLink({ url });
   });
   document.getElementById("btn-popup-copy-cmd")?.addEventListener("click", () => {
-    void copyText(
-      "git -C ~/.gemini/config/plugins/colab-monitor pull",
-      "update_cmd"
-    );
+    void copyText(getUpdateCommand(), "update_cmd");
   });
   document.querySelectorAll<HTMLButtonElement>("[data-dismiss-ver]").forEach((btn) => {
     btn.addEventListener("click", () => {
@@ -1086,6 +1346,39 @@ function bindEvents() {
   document.getElementById("btn-files-refresh")?.addEventListener("click", () => {
     void handleLoadFiles(state.filesPath || "/content");
   });
+  document.getElementById("btn-files-pick-upload")?.addEventListener("click", () => {
+    (document.getElementById("files-upload-input") as HTMLInputElement | null)?.click();
+  });
+  document.getElementById("files-upload-input")?.addEventListener("change", (e) => {
+    const input = e.target as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = "";
+    if (file) void handleUploadPickedFile(file);
+  });
+  document.getElementById("btn-files-toggle-path-upload")?.addEventListener("click", () => {
+    state.filesShowPathUpload = !state.filesShowPathUpload;
+    render();
+  });
+  document.getElementById("files-local-path-input")?.addEventListener("input", (e) => {
+    state.filesLocalUploadDraft = (e.target as HTMLInputElement).value;
+  });
+  document.getElementById("btn-files-submit-path-upload")?.addEventListener("click", () => {
+    void handleUploadLocalPath();
+  });
+  document.getElementById("files-download-dir-input")?.addEventListener("input", (e) => {
+    state.filesDownloadDirDraft = (e.target as HTMLInputElement).value;
+  });
+  document.getElementById("btn-copy-downloaded-path")?.addEventListener("click", () => {
+    if (state.filesLastDownloaded) {
+      void copyText(state.filesLastDownloaded, "dl_path");
+    }
+  });
+  root.querySelectorAll<HTMLButtonElement>("[data-download-file]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const p = btn.dataset.downloadFile;
+      if (p) void handleDownloadRemoteFile(p);
+    });
+  });
   document.getElementById("btn-files-root")?.addEventListener("click", () => {
     void handleLoadFiles("/content");
   });
@@ -1142,6 +1435,9 @@ function bindEvents() {
   });
   document.getElementById("btn-run-console")?.addEventListener("click", () => {
     void handleRunConsoleCode();
+  });
+  document.getElementById("btn-interrupt-console")?.addEventListener("click", () => {
+    void handleInterruptConsole();
   });
   document.getElementById("btn-clear-output")?.addEventListener("click", () => {
     state.lastExecResult = null;

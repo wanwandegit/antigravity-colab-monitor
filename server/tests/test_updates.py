@@ -92,3 +92,12 @@ def test_get_plugin_version_reads_manifest(tmp_path):
     manifest = tmp_path / "plugin.json"
     manifest.write_text(json.dumps({"version": "v1.2.3"}), encoding="utf-8")
     assert updates_mod.get_plugin_version(manifest) == "1.2.3"
+
+
+def test_collect_update_info_detects_needs_restart(isolated_data_dir, monkeypatch):
+    monkeypatch.setattr(updates_mod, "RUNNING_VERSION", "0.5.0")
+    monkeypatch.setattr(updates_mod, "get_plugin_version", lambda: "0.5.1")
+    info = updates_mod.collect_update_info({"auto_check_updates": False})
+    assert info["running_version"] == "0.5.0"
+    assert info["disk_version"] == "0.5.1"
+    assert info["needs_restart"] is True

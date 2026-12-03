@@ -149,6 +149,9 @@ export interface RemoteFileEntry {
 
 export interface UpdateInfo {
   current_version: string;
+  running_version?: string;
+  disk_version?: string;
+  needs_restart?: boolean;
   latest_version: string | null;
   has_update: boolean;
   dismissed: boolean;
@@ -262,6 +265,11 @@ export interface AppState {
   consoleTarget: string;
   consoleCode: string;
   consoleRunning: boolean;
+  consoleJobId: string | null;
+  consoleJobStatus: "idle" | "starting" | "running" | "done" | "error" | "interrupted";
+  consoleJobElapsed: number;
+  consoleInterrupting: boolean;
+  consolePollTimer: number | null;
   lastExecResult: ExecResult | null;
   lastExecError: string | null;
   showConsoleHistory: boolean;
@@ -272,6 +280,12 @@ export interface AppState {
   filesEntries: RemoteFileEntry[];
   filesLoading: boolean;
   filesError: string | null;
+  filesUploading: boolean;
+  filesDownloadingPath: string | null;
+  filesShowPathUpload: boolean;
+  filesLocalUploadDraft: string;
+  filesDownloadDirDraft: string;
+  filesLastDownloaded: string | null;
   confirmingDeleteFile: string | null;
   deletingFile: string | null;
 }

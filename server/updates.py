@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import platform
+import subprocess
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,6 +17,7 @@ import requests
 from settings import (
     PLUGIN_ROOT,
     atomic_write_json,
+    load_settings,
     parse_iso_timestamp,
     update_cache_path,
 )
@@ -47,6 +51,11 @@ def get_plugin_version(manifest_path: Optional[Path] = None) -> str:
     except (OSError, json.JSONDecodeError) as exc:
         logger.debug("Failed reading plugin manifest version: %s", exc)
     return "0.5.0"
+
+
+# Freeze the version active in memory when this MCP server process booted.
+# Comparing this against disk plugin.json detects in-place upgrades waiting for reload.
+RUNNING_VERSION: str = get_plugin_version()
 
 
 def parse_semver(version_str: Optional[str]) -> tuple[int, ...]:
@@ -153,7 +162,10 @@ def trigger_background_update_check() -> None:
 def collect_update_info(
     settings: dict[str, Any], force_check: bool = False
 ) -> dict[str, Any]:
-    current_ver = get_plugin_version()
+    disk_ver = get_plugin_version()
+    running_ver = RUNNING_VERSION
+    needs_restart = bool(disk_ver and running_ver and disk_ver != running_ver)
+    current_ver = disk_ver
     auto_check = bool(settings.get("auto_check_updates", True))
     dismissed_ver = (
         str(settings.get("dismissed_update_version") or "").strip().lstrip("vV") or None
@@ -193,6 +205,9 @@ def collect_update_info(
 
     return {
         "current_version": current_ver,
+        "running_version": running_ver,
+        "disk_version": disk_ver,
+        "needs_restart": needs_restart,
         "latest_version": latest_ver,
         "has_update": has_update,
         "dismissed": dismissed,
@@ -203,3 +218,91 @@ def collect_update_info(
         "repo_url": PLUGIN_REPO_URL,
         "error": err,
     }
+
+
+def send_os_update_notification(current_ver: str, latest_ver: str) -> bool:
+    """Show a single non-blocking native OS notification (Windows / macOS / Linux)."""
+    if os.environ.get("COLAB_MONITOR_NO_OS_NOTIFY") == "1":
+        return False
+
+    title = f"Colab Monitor 发现新版本 v{latest_ver}"
+    body = (
+        f"当前 v{current_ver} -> 最新 v{latest_ver}。"
+        "更新后重启 Antigravity，或在「自定义」中禁用再启用即可生效。"
+    )
+    sys_name = platform.system()
+    try:
+        if sys_name == "Windows":
+            safe_title = title.replace("'", "''")
+            safe_body = body.replace("'", "''")
+            ps_script = (
+                "Add-Type -AssemblyName System.Windows.Forms; "
+                "$n = New-Object System.Windows.Forms.NotifyIcon; "
+                "$n.Icon = [System.Drawing.SystemIcons]::Information; "
+                f"$n.BalloonTipTitle = '{safe_title}'; "
+                f"$n.BalloonTipText = '{safe_body}'; "
+                "$n.Visible = $true; "
+                "$n.ShowBalloonTip(8000); "
+                "Start-Sleep -Milliseconds 8500; "
+                "$n.Dispose()"
+            )
+            creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+            subprocess.Popen(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    ps_script,
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=creation_flags,
+            )
+            return True
+        if sys_name == "Darwin":
+            esc_title = title.replace('"', '\\"')
+            esc_body = body.replace('"', '\\"')
+            subprocess.Popen(
+                [
+                    "osascript",
+                    "-e",
+                    f'display notification "{esc_body}" with title "{esc_title}"',
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True
+        if sys_name == "Linux":
+            subprocess.Popen(
+                ["notify-send", title, body],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True
+    except Exception as exc:
+        logger.debug("OS update notification skipped: %s", exc)
+    return False
+
+
+def check_and_notify_on_startup() -> None:
+    """Run once on MCP server boot (Antigravity launch): silently check & notify once if update exists."""
+    def _worker() -> None:
+        try:
+            settings = load_settings()
+            if not bool(settings.get("auto_check_updates", True)):
+                return
+            info = collect_update_info(settings, force_check=False)
+            if not info.get("latest_version"):
+                info = collect_update_info(settings, force_check=True)
+            if info.get("has_update") and not info.get("dismissed") and info.get("latest_version"):
+                send_os_update_notification(
+                    str(info.get("current_version") or RUNNING_VERSION),
+                    str(info["latest_version"]),
+                )
+        except Exception as exc:
+            logger.debug("Startup update check skipped: %s", exc)
+
+    threading.Thread(target=_worker, daemon=True).start()

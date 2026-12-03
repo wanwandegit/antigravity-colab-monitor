@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import base64
 import logging
 import os
 import sys
@@ -37,6 +38,7 @@ from colab_engine import (  # noqa: E402
     build_colab_web_url,
     hardware_label,
 )
+from console_jobs import ConsoleJob, ConsoleJobManager  # noqa: E402
 from formatters import (  # noqa: E402
     format_exec_summary,
     format_notebook_summary,
@@ -72,6 +74,7 @@ from settings import (  # noqa: E402
     validate_pricing_url,
 )
 from updates import (  # noqa: E402
+    check_and_notify_on_startup,
     collect_update_info,
     get_plugin_version,
 )
@@ -94,6 +97,62 @@ engine = ColabEngine(
     load_settings=load_settings,
     save_settings=save_settings,
 )
+
+
+def _record_console_history(
+    code: str,
+    res: dict[str, Any],
+    fallback_session: str = "",
+    fallback_hw: str = "CPU",
+) -> None:
+    if res.get("endpoint"):
+        mark_endpoint_active(str(res["endpoint"]))
+    preview_bits = [
+        str(res.get("stdout") or "").strip(),
+        str(res.get("display") or "").strip(),
+        str(res.get("stderr") or "").strip(),
+    ]
+    if res.get("errors"):
+        first_err = res["errors"][0]
+        preview_bits.append(f"{first_err.get('ename')}: {first_err.get('evalue')}")
+    preview_text = " | ".join(b for b in preview_bits if b)[:300]
+    append_console_history(
+        {
+            "id": uuid.uuid4().hex[:10],
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "code": code,
+            "session": res.get("session") or fallback_session,
+            "hardware": res.get("hardware") or fallback_hw or "CPU",
+            "ok": bool(res.get("ok")),
+            "elapsed_seconds": res.get("elapsed_seconds"),
+            "output_preview": preview_text,
+        }
+    )
+
+
+def _on_console_job_finished(job: ConsoleJob) -> None:
+    res = job.final_result or {
+        "ok": job.status == "done",
+        "session": job.session,
+        "endpoint": job.endpoint,
+        "hardware": job.hardware,
+        "stdout": job.stdout,
+        "stderr": job.stderr,
+        "display": job.display,
+        "errors": job.errors,
+        "elapsed_seconds": round(
+            max(0.0, (job.finished_at or job.started_at) - job.started_at), 2
+        ),
+    }
+    _record_console_history(
+        code=job.code,
+        res=res,
+        fallback_session=job.session,
+        fallback_hw=job.hardware,
+    )
+
+
+job_manager = ConsoleJobManager(engine=engine, on_finished=_on_console_job_finished)
 
 PANE_META = {
     "ui": {"resourceUri": APP_URI},
@@ -927,12 +986,12 @@ async def colab_upload_file(
 @mcp.tool(
     name="colab_download_file",
     title="Download File or Folder from Colab VM",
-    description="Download a file or directory directly from a Google Colab VM to local disk (e.g. trained weights, metrics, CSVs, plots).",
+    description="Download a file or directory directly from a Google Colab VM to local disk (defaults to ~/Downloads/<name> when local_path is omitted).",
     meta=MODEL_AND_APP_META,
 )
 async def colab_download_file(
     remote_path: str,
-    local_path: str,
+    local_path: str = "",
     session: str = "",
 ) -> types.CallToolResult:
     try:
@@ -1156,6 +1215,128 @@ async def sign_out_colab() -> types.CallToolResult:
 
 
 @mcp.tool(
+    name="interrupt_colab_kernel",
+    title="Interrupt Colab Kernel Execution",
+    description="Send a KeyboardInterrupt (SIGINT) to interrupt currently running code on an active Google Colab kernel without destroying variables or stopping the VM.",
+    meta=MODEL_AND_APP_META,
+)
+async def interrupt_colab_kernel(session: str = "") -> types.CallToolResult:
+    try:
+        res = await asyncio.to_thread(engine.interrupt_kernel, session=session)
+        return types.CallToolResult(
+            content=[
+                types.TextContent(
+                    type="text",
+                    text=f"Sent interrupt signal to Colab kernel on session {res['session']} ({res['endpoint']})",
+                )
+            ],
+            structuredContent=res,
+        )
+    except Exception as exc:
+        return _error_result(f"中断云端执行失败：{exc}")
+
+
+@mcp.tool(
+    name="app_start_colab_code",
+    title="Start Streaming Console Code Job",
+    description="App-only tool to launch a streaming Python/IPython job on Google Colab so the dashboard can poll live output and interrupt execution.",
+    meta=APP_ONLY_META,
+)
+async def app_start_colab_code(
+    code: str,
+    session: str = "",
+    accelerator: str = "",
+    high_mem: bool = False,
+    auto_create: bool = True,
+) -> types.CallToolResult:
+    try:
+        view = await asyncio.to_thread(
+            job_manager.start_job,
+            code=code,
+            session=session,
+            accelerator=accelerator,
+            high_mem=high_mem,
+            auto_create=auto_create,
+        )
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text=f"Started job {view['job_id']}")],
+            structuredContent=view,
+        )
+    except Exception as exc:
+        return _error_result(f"启动执行失败：{exc}")
+
+
+@mcp.tool(
+    name="app_poll_colab_job",
+    title="Poll Streaming Console Code Job",
+    description="App-only tool to fetch incremental live stdout/stderr/display output and completion status for a streaming console job.",
+    meta=APP_ONLY_META,
+)
+async def app_poll_colab_job(job_id: str) -> types.CallToolResult:
+    try:
+        view = await asyncio.to_thread(job_manager.get_job_view, job_id)
+        if view.get("finished"):
+            view["snapshot"] = await asyncio.to_thread(_collect_snapshot)
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text=f"Job {job_id}: {view['status']}")],
+            structuredContent=view,
+        )
+    except Exception as exc:
+        return _error_result(f"查询执行进度失败：{exc}")
+
+
+@mcp.tool(
+    name="app_interrupt_colab_job",
+    title="Interrupt Streaming Console Code Job",
+    description="App-only tool to interrupt an active streaming console job by job_id.",
+    meta=APP_ONLY_META,
+)
+async def app_interrupt_colab_job(job_id: str) -> types.CallToolResult:
+    try:
+        res = await asyncio.to_thread(job_manager.interrupt_job, job_id)
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text=f"Interrupted job {job_id}")],
+            structuredContent=res,
+        )
+    except Exception as exc:
+        return _error_result(f"中断执行失败：{exc}")
+
+
+@mcp.tool(
+    name="app_upload_colab_file",
+    title="Dashboard Upload File to Colab VM",
+    description="App-only tool for uploading a file chosen in the dashboard file browser directly to the active Colab VM directory.",
+    meta=APP_ONLY_META,
+)
+async def app_upload_colab_file(
+    filename: str,
+    content_base64: str,
+    remote_dir: str = "/content",
+    session: str = "",
+) -> types.CallToolResult:
+    try:
+        raw_bytes = base64.b64decode(content_base64 or "", validate=True)
+        res = await asyncio.to_thread(
+            engine.upload_bytes,
+            filename=filename,
+            content_bytes=raw_bytes,
+            remote_dir=remote_dir,
+            session=session,
+        )
+        return types.CallToolResult(
+            content=[
+                types.TextContent(
+                    type="text",
+                    text=f"Uploaded '{res['filename']}' ({res['size_bytes']} bytes) -> {res['remote_path']}",
+                )
+            ],
+            structuredContent=res,
+        )
+    except Exception as exc:
+        return _error_result(f"上传文件失败：{exc}")
+
+
+@mcp.tool(
     name="stop_colab_assignment",
     title="Stop Colab Assignment",
     description="App alias to stop an active Google Colab cloud runtime by endpoint ID.",
@@ -1172,6 +1353,7 @@ def main() -> None:
     data_dir = args.data_dir or os.environ.get("COLAB_MONITOR_DATA_DIR")
     if data_dir:
         set_data_dir(data_dir)
+    check_and_notify_on_startup()
     mcp.run(transport="stdio")
 
 

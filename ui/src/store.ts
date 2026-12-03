@@ -65,6 +65,11 @@ export const state: AppState = {
   consoleCode:
     "import platform, os\nprint('Host:', platform.node(), '| CWD:', os.getcwd())",
   consoleRunning: false,
+  consoleJobId: null,
+  consoleJobStatus: "idle",
+  consoleJobElapsed: 0,
+  consoleInterrupting: false,
+  consolePollTimer: null,
   lastExecResult: null,
   lastExecError: null,
   showConsoleHistory: true,
@@ -75,6 +80,12 @@ export const state: AppState = {
   filesEntries: [],
   filesLoading: false,
   filesError: null,
+  filesUploading: false,
+  filesDownloadingPath: null,
+  filesShowPathUpload: false,
+  filesLocalUploadDraft: "",
+  filesDownloadDirDraft: "",
+  filesLastDownloaded: null,
   confirmingDeleteFile: null,
   deletingFile: null,
 };
@@ -124,6 +135,20 @@ export function formatBytes(bytes: number | null | undefined): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+export function getUpdateCommand(): string {
+  const ua = (navigator.userAgent || "").toLowerCase();
+  const plat = (
+    ((navigator as unknown as { userAgentData?: { platform?: string } }).userAgentData?.platform) ||
+    navigator.platform ||
+    ""
+  ).toLowerCase();
+  const isWin = plat.includes("win") || ua.includes("windows");
+  if (isWin) {
+    return 'git -C "$HOME\\.gemini\\config\\plugins\\colab-monitor" pull';
+  }
+  return "git -C ~/.gemini/config/plugins/colab-monitor pull";
 }
 
 export function getHardwareRef(snap: Snapshot | null, hw: string): HardwareSpecRef {

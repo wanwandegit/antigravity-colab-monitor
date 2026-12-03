@@ -76,8 +76,8 @@
 ### 💻 2. 内置直连代码控制台、执行历史与云端文件浏览器
 
 - **持久化远程内核**：多次执行之间保留变量、`import` 与已加载的模型权重；可随时一键「重启内核」清理显存而不销毁 VM。
-- **开箱即用控制台与历史回填**：支持 Python / `!shell` / `%%bash`、`Ctrl+Enter` 运行、快捷诊断片段、输出一键复制及 Matplotlib 图表内联预览；每次运行自动持久化写入**执行历史**（默认保留 10 条，可在设置中自由调整 `1~50` 条），点击即可一键回填代码。
-- **轻量云端文件浏览器**：在控制台下方或实例卡片点击「文件」即可实时查看服务器 `/content` 目录与子目录、查看文件大小、一键复制远程路径或带二次确认删除云端文件。
+- **开箱即用控制台（实时流式输出 + 中断执行 + 历史回填）**：支持 Python / `!shell` / `%%bash`、`Ctrl+Enter` 运行、实时流式打印长任务日志、运行中一键 **「中断执行 (Interrupt)」**（保留内核变量与模型不丢失）、快捷诊断片段、输出一键复制及 Matplotlib 图表内联预览；每次运行自动持久化写入**执行历史**（默认保留 10 条，可在设置中自由调整 `1~50` 条），点击即可一键回填代码。
+- **轻量云端文件浏览器（浏览 / 上传 / 下载 / 删除）**：在控制台下方或实例卡片点击「文件」即可实时查看服务器 `/content` 目录与子目录、查看文件大小、直接选文件上传（≤20 MB）或按本机路径上传大文件/整目录、一键下载单文件或整目录到本机 `Downloads`（支持自定义保存目录）、一键复制远程路径或带二次确认删除云端文件。
 - **Notebook 与文件同步**：支持逐 Cell 执行本地 `.ipynb` 并将输出与图表写回原文件，支持单文件与整目录上传/下载，以及一键获取 Colab 网页挂载链接。
 
 <p align="center">
@@ -87,7 +87,7 @@
 ### ⚙️ 3. 轻量设置面板、双预警配置与右下角自动更新提示
 
 - 点击右上角 `⚙️` 一屏管理持久化**自动刷新间隔**（`15s / 30s / 60s / 手动`）、**默认新建机型**、**自然月同号发放日与自定义每月 CU 额度**（支持直接输入任意数值或一键填 100/200/500）、**闲置防忘关机预警时长**、**低余额预警阈值**、**控制台历史保留条数（1~50）**、**`https://` 远端费率源**、**缓存/历史清空**与带二次确认的**退出授权**。
-- 后台每 12 小时自动检测 GitHub 新版本（优先检查 Releases，无 Release 时自动回退 `main/plugin.json`），检测到新版本时在右下角悬浮提示，支持一键跳转、复制更新命令或忽略当前版本。
+- 启动 Antigravity 时在后台静默检查 GitHub 新版本（每 12 小时缓存），有未忽略的新版本时弹一次轻量桌面提醒；打开插件面板也会在右下角展示更新弹窗，按操作系统自动适配复制更新命令（Windows PowerShell / macOS & Linux）。
 
 <p align="center">
   <img src="assets/screenshots/settings-update.png" alt="插件设置与右下角新版本更新提示" width="100%" />
@@ -126,7 +126,7 @@ git clone https://github.com/wanwandegit/antigravity-colab-monitor.git ~/.gemini
 ```
 
 > [!TIP]
-> **后续升级**：只需执行 `git -C ~/.gemini/config/plugins/colab-monitor pull`（Windows PowerShell：`git -C "$HOME\.gemini\config\plugins\colab-monitor" pull`）并在 Antigravity 中刷新插件即可。
+> **后续升级**：只需执行 `git -C ~/.gemini/config/plugins/colab-monitor pull`（Windows PowerShell：`git -C "$HOME\.gemini\config\plugins\colab-monitor" pull`）或覆盖解压新版压缩包；更新后**直接重启 Antigravity**，或在左侧 **「自定义」**（插件管理）中**禁用再重新启用**该插件即可生效（全程本地完成，不消耗 AI 额度）。
 
 ### 方式二：下载 Release 压缩包（无需 Git）
 
@@ -153,7 +153,7 @@ git clone https://github.com/wanwandegit/antigravity-colab-monitor.git ~/.gemini
 ## 🧰 内置 MCP 工具一览
 
 <details open>
-<summary><b>点击展开 / 收起全部 18 个 MCP 工具</b></summary>
+<summary><b>点击展开 / 收起全部 19 个 MCP 工具</b></summary>
 
 | 分类 | 工具名称 | 功能说明 |
 | :--- | :--- | :--- |
@@ -173,6 +173,7 @@ git clone https://github.com/wanwandegit/antigravity-colab-monitor.git ~/.gemini
 | **🖥️ 实例管理** | `create_colab_runtime` | 创建 `CPU / T4 / L4 / G4 / A100 / H100 / V5E1 / V6E1` 实例（支持高内存、工作目录、预装依赖、环境变量、初始化脚本与自动硬件探针） |
 | | `inspect_colab_runtime` | 探针检测活跃实例的实时 GPU 型号、显存、内存、CPU、磁盘及 Python/CUDA/PyTorch 版本 |
 | | `restart_colab_kernel` | 重启远程 Python 内核（释放显存/内存）而不销毁 VM |
+| | `interrupt_colab_kernel` | 向运行中的远程内核发送 `KeyboardInterrupt` 中断当前长任务，保留已加载变量与模型 |
 | | `stop_colab_runtime` | 关闭内核并释放云端服务器，停止计算单元计费 |
 | | `get_colab_web_url` | 获取浏览器挂载链接，在 Colab 网页端直接连到同一台运行中的 VM |
 

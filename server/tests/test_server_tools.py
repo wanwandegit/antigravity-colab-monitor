@@ -15,9 +15,9 @@ def isolated_data_dir(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_all_25_tools_registered_async_and_clean_schemas():
+async def test_all_tools_registered_async_and_clean_schemas():
     tools = await server.mcp.list_tools()
-    assert len(tools) == 25
+    assert len(tools) == 30
 
     for tool in tools:
         props = tool.input_schema.get("properties") or {}

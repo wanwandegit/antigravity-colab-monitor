@@ -23,6 +23,7 @@ from typing import Any, Callable, Optional
 from urllib.parse import quote, urljoin
 
 import nbformat
+import requests
 from google.auth.transport.requests import AuthorizedSession
 from google.oauth2.credentials import Credentials
 from nbformat.v4 import new_output
@@ -892,6 +893,32 @@ class ColabEngine:
                 rt.stop(shutdown_kernel=False)
         return s
 
+    def interrupt_kernel(self, session: str = "") -> dict[str, Any]:
+        """Interrupt a running execution on the remote kernel via HTTP without acquiring the execution lock."""
+        s, _ = self.resolve_or_create_session(session=session, auto_create=False)
+        if not s.kernel_id:
+            raise RuntimeError(f"实例 {s.name} 当前尚未启动远程内核，无需中断")
+        s = self._refresh_session_token_if_needed(s)
+        interrupt_url = urljoin(s.url.rstrip("/") + "/", f"api/kernels/{s.kernel_id}/interrupt")
+        resp = requests.post(
+            interrupt_url,
+            params={"authuser": "0", "colab-runtime-proxy-token": s.token},
+            headers={
+                "X-Colab-Runtime-Proxy-Token": s.token,
+                "X-Colab-Client-Agent": "colab-cli",
+            },
+            timeout=15,
+        )
+        if not resp.ok:
+            raise RuntimeError(f"内核中断请求失败 (HTTP {resp.status_code}): {resp.text[:200]}")
+        return {
+            "ok": True,
+            "session": s.name,
+            "endpoint": s.endpoint,
+            "kernel_id": s.kernel_id,
+            "hardware": hardware_label(s.accelerator),
+        }
+
     def _build_env_prelude(self, env: Optional[dict[str, str]]) -> str:
         if not env:
             return ""
@@ -999,6 +1026,7 @@ class ColabEngine:
         code: str,
         label: str,
         timeout: Optional[float] = 180.0,
+        output_hook: Optional[Callable[[dict[str, Any]], None]] = None,
     ) -> list[dict[str, Any]]:
         """Execute code on a SessionState with automatic kernel-loss self-healing."""
         store = StateStore()
@@ -1039,7 +1067,9 @@ class ColabEngine:
                             "import os; os.makedirs('/content', exist_ok=True); os.chdir('/content')",
                             timeout=60.0,
                         )
-                    return rt.execute_code(code, timeout=timeout)
+                    return rt.execute_code(
+                        code, output_hook=output_hook, timeout=timeout
+                    )
                 finally:
                     s.running = None
                     store.add(s)
@@ -1077,6 +1107,8 @@ class ColabEngine:
         save_images_dir: str = "",
         env: Optional[dict[str, str]] = None,
         include_image_preview: bool = False,
+        output_hook: Optional[Callable[[dict[str, Any]], None]] = None,
+        on_session_ready: Optional[Callable[[SessionState, bool], None]] = None,
     ) -> dict[str, Any]:
         """Run inline Python/IPython code or a local .py script directly on Colab."""
         source_code = code or ""
@@ -1099,6 +1131,11 @@ class ColabEngine:
             high_mem=high_mem,
             auto_create=auto_create,
         )
+        if on_session_ready is not None:
+            try:
+                on_session_ready(s, was_created)
+            except Exception:
+                pass
 
         stopped_after = False
         try:
@@ -1107,6 +1144,7 @@ class ColabEngine:
                 full_code,
                 label=label,
                 timeout=None if timeout <= 0 else float(timeout),
+                output_hook=output_hook,
             )
             extracted = self._extract_outputs(
                 raw_outputs,
@@ -1633,17 +1671,68 @@ class ColabEngine:
             "auto_created": was_created,
         }
 
+    def upload_bytes(
+        self,
+        filename: str,
+        content_bytes: bytes,
+        remote_dir: str = "/content",
+        session: str = "",
+    ) -> dict[str, Any]:
+        """Upload raw file bytes directly to a remote directory on an active Colab VM."""
+        safe_name = Path(filename or "").name.strip()
+        if not safe_name or safe_name in (".", ".."):
+            raise ValueError("无效的文件名")
+        if len(content_bytes) > 20 * 1024 * 1024:
+            raise ValueError("浏览器直传限制 20 MB 以内；更大文件请使用「按本机路径上传」")
+
+        s, _ = self.resolve_or_create_session(session=session, auto_create=False)
+        s = self._refresh_session_token_if_needed(s)
+        contents = ContentsClient(s)
+
+        base_dir = normalize_remote_path(remote_dir or "/content").rstrip("/")
+        target_remote = f"{base_dir}/{safe_name}" if base_dir else safe_name
+        if base_dir and base_dir != "content":
+            self._ensure_remote_dir(contents, base_dir)
+
+        payload = {
+            "name": safe_name,
+            "path": target_remote,
+            "type": "file",
+            "format": "base64",
+            "content": base64.b64encode(content_bytes).decode("ascii"),
+            "chunk": 1,
+        }
+        contents._request("PUT", target_remote, json_data=payload)
+        return {
+            "ok": True,
+            "kind": "file",
+            "filename": safe_name,
+            "remote_path": "/" + target_remote,
+            "size_bytes": len(content_bytes),
+            "session": s.name,
+            "endpoint": s.endpoint,
+        }
+
     def download_file(
         self,
         remote_path: str,
-        local_path: str,
+        local_path: str = "",
         session: str = "",
     ) -> dict[str, Any]:
         """Download a remote file or directory from the Colab VM to local disk."""
         s, _ = self.resolve_or_create_session(session=session, auto_create=False)
         s = self._refresh_session_token_if_needed(s)
         remote_norm = normalize_remote_path(remote_path)
-        lp = Path(local_path).expanduser()
+        remote_name = Path(remote_norm).name or "download"
+        if not (local_path or "").strip():
+            dl_dir = Path.home() / "Downloads"
+            if not dl_dir.exists():
+                dl_dir = Path.home()
+            lp = dl_dir / remote_name
+        else:
+            lp = Path(local_path).expanduser()
+            if lp.exists() and lp.is_dir():
+                lp = lp / remote_name
         contents = ContentsClient(s)
 
         meta = contents.list_dir(remote_norm)
