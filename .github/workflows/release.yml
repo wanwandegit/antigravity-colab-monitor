@@ -1,0 +1,70 @@
+name: Release Plugin
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify plugin.json version matches git tag
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          EXPECTED="${TAG#v}"
+          ACTUAL="$(python3 -c 'import json; print(json.load(open("plugin.json", encoding="utf-8"))["version"].strip())')"
+          echo "Tag version: $EXPECTED | plugin.json version: $ACTUAL"
+          if [ "$EXPECTED" != "$ACTUAL" ]; then
+            echo "::error::Version mismatch! Tag is $TAG but plugin.json version is $ACTUAL. Keep plugin.json version aligned with release tags."
+            exit 1
+          fi
+
+      - name: Package clean plugin archive
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          ZIP_NAME="colab-monitor-${TAG}.zip"
+          mkdir -p /tmp/stage/colab-monitor
+          tar --exclude='.git' --exclude='.github' --exclude='server/.venv' --exclude='ui/node_modules' --exclude='*.zip' -cf - . | tar -xf - -C /tmp/stage/colab-monitor
+          (cd /tmp/stage && zip -rq "${GITHUB_WORKSPACE}/${ZIP_NAME}" colab-monitor)
+          ls -lh "${ZIP_NAME}"
+          echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          python3 - <<'PY' > /tmp/release_notes.md
+          import os, textwrap
+          tag = os.environ["GITHUB_REF_NAME"]
+          zip_name = os.environ["ZIP_NAME"]
+          print(textwrap.dedent(f"""\
+          ## Colab Monitor {tag}
+
+          面向 **Antigravity** 的独立 Google Colab 插件与可视化工作台（免 VS Code、自动按需建机、实时显存与算力监控、90 天过期提醒、动态机型计费、内置直连控制台、轻量设置与更新提醒）。
+
+          ### 快速安装
+          - **方式一（推荐 Git，后续一键 `git pull` 升级）**：
+            ```bash
+            git clone https://github.com/wanwandegit/antigravity-colab-monitor.git ~/.gemini/config/plugins/colab-monitor
+            ```
+          - **方式二（无需 Git）**：下载下方附件 `{zip_name}`，解压到 `~/.gemini/config/plugins/`（确保路径为 `~/.gemini/config/plugins/colab-monitor/plugin.json`）。
+          """))
+          PY
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${ZIP_NAME}" --clobber
+            gh release edit "${TAG}" --title "Colab Monitor ${TAG}" --notes-file /tmp/release_notes.md
+          else
+            gh release create "${TAG}" "${ZIP_NAME}" \
+              --title "Colab Monitor ${TAG}" \
+              --notes-file /tmp/release_notes.md \
+              --generate-notes
+          fi
