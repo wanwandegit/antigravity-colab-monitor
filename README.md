@@ -153,14 +153,12 @@ git clone https://github.com/wanwandegit/antigravity-colab-monitor.git ~/.gemini
 ## 🧰 内置 MCP 工具一览
 
 <details open>
-<summary><b>点击展开 / 收起全部 19 个 MCP 工具</b></summary>
+<summary><b>点击展开 / 收起全部 17 个 MCP 工具</b></summary>
 
 | 分类 | 工具名称 | 功能说明 |
 | :--- | :--- | :--- |
 | **📊 监控与面板** | `open_colab_monitor` | 打开或刷新 Colab Monitor 交互式工作台面板 |
-| | `get_colab_status` | 查询计算单元余额、消耗速率、90 天过期推算、各机型费率与活跃实例 |
-| | `refresh_colab_pricing` | 立即刷新 Colab 实时可用机型列表并同步最新远端费率表 |
-| | `check_colab_monitor_update` | 立即检查 GitHub 上是否有新版插件发布 |
+| | `get_colab_status` | 查询计算单元余额、消耗速率、90 天过期推算、各机型费率与活跃实例（支持 `refresh_pricing=True` 强制刷新费率、`check_update=True` 检查新版本） |
 | | `set_billing_day` | 设置自然月同号发放日（`1–31` 或 `0` 自动检测）与自定义每月 CU 发放额度 |
 | **🚀 直接执行** | `run_colab_code` | 在 Colab 上运行 Python / IPython 代码或本地 `.py` 脚本（支持 `auto_create` / `auto_stop`） |
 | | `run_colab_shell` | 在 Colab VM 上直接执行 Bash 命令并返回退出码与输出 |

@@ -9,7 +9,7 @@ import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Literal, Optional
 
 from mcp import types
 from mcp.server.mcpserver import Context, MCPServer
@@ -419,62 +419,49 @@ async def open_colab_monitor() -> types.CallToolResult:
 @mcp.tool(
     name="get_colab_status",
     title="Get Colab Status",
-    description="Fetch live Google Colab Compute Units balance, burn rate, eligible GPUs/TPUs, per-model billing rates, monthly renewal info, and active cloud runtimes (with kernel state). Works completely without VS Code.",
+    description="Fetch live Google Colab Compute Units balance, burn rate, eligible GPUs/TPUs, per-model billing rates, monthly renewal info, and active cloud runtimes (with kernel state). Set refresh_pricing=True to force-sync the remote billing catalog, or check_update=True to check GitHub for plugin updates.",
     meta=MODEL_AND_APP_META,
 )
-async def get_colab_status() -> types.CallToolResult:
-    return _tool_result(await asyncio.to_thread(_collect_snapshot))
+async def get_colab_status(
+    refresh_pricing: bool = False,
+    check_update: bool = False,
+) -> types.CallToolResult:
+    snap = await asyncio.to_thread(_collect_snapshot, None, refresh_pricing, check_update)
+    notices: list[str] = []
+    if refresh_pricing:
+        pm = snap["cloud"].get("pricing_meta") or {}
+        if pm.get("sync_error"):
+            notices.append(
+                f"已刷新 Colab 实时机型列表（远端费率表暂不可达，已使用本地费率：{pm['sync_error']}）"
+            )
+        else:
+            src_label = "远端最新费率表" if pm.get("source") == "remote" else "内置参考费率"
+            obs = pm.get("observed_count") or 0
+            obs_str = f" + {obs} 项实测费率" if obs > 0 else ""
+            notices.append(f"已刷新实时机型与计费信息（{src_label}{obs_str}）")
+    if check_update:
+        upd = snap.get("update") or {}
+        if upd.get("error"):
+            notices.append(f"检查更新失败：{upd['error']}")
+        elif upd.get("has_update"):
+            def _clear_dismiss(s: dict[str, Any]) -> bool:
+                return s.pop("dismissed_update_version", None) is not None
 
-
-@mcp.tool(
-    name="refresh_colab_pricing",
-    title="Refresh Colab Models & Pricing",
-    description="Immediately refresh Google Colab's live eligible/ineligible GPU & TPU list, auto-calibrate active runtime CU/hr rate, and sync the latest remote per-model billing catalog.",
-    meta=MODEL_AND_APP_META,
-)
-async def refresh_colab_pricing() -> types.CallToolResult:
-    snap = await asyncio.to_thread(_collect_snapshot, None, True, False)
-    pm = snap["cloud"].get("pricing_meta") or {}
-    if pm.get("sync_error"):
-        snap["notice"] = (
-            f"已刷新 Colab 实时机型列表（远端费率表暂不可达，已使用本地费率：{pm['sync_error']}）"
-        )
-    else:
-        src_label = "远端最新费率表" if pm.get("source") == "remote" else "内置参考费率"
-        obs = pm.get("observed_count") or 0
-        obs_str = f" + {obs} 项实测费率" if obs > 0 else ""
-        snap["notice"] = f"已刷新实时机型与计费信息（{src_label}{obs_str}）"
-    return _tool_result(snap)
-
-
-@mcp.tool(
-    name="check_colab_monitor_update",
-    title="Check Colab Monitor Plugin Update",
-    description="Check GitHub for a newer release or version of the Colab Monitor plugin and return the update status.",
-    meta=MODEL_AND_APP_META,
-)
-async def check_colab_monitor_update() -> types.CallToolResult:
-    snap = await asyncio.to_thread(_collect_snapshot, None, False, True)
-    upd = snap.get("update") or {}
-    if upd.get("error"):
-        snap["notice"] = f"检查更新失败：{upd['error']}"
-    elif upd.get("has_update"):
-        def _clear_dismiss(s: dict[str, Any]) -> bool:
-            return s.pop("dismissed_update_version", None) is not None
-
-        _, cleared = await asyncio.to_thread(update_settings, _clear_dismiss)
-        if cleared:
-            upd["dismissed"] = False
-        snap["notice"] = f"发现新版本 v{upd['latest_version']}（当前 v{upd['current_version']}）"
-    else:
-        snap["notice"] = f"当前已是最新版本 v{upd.get('current_version', get_plugin_version())}"
+            _, cleared = await asyncio.to_thread(update_settings, _clear_dismiss)
+            if cleared:
+                upd["dismissed"] = False
+            notices.append(f"发现新版本 v{upd['latest_version']}（当前 v{upd['current_version']}）")
+        else:
+            notices.append(f"当前已是最新版本 v{upd.get('current_version', get_plugin_version())}")
+    if notices:
+        snap["notice"] = "；".join(notices)
     return _tool_result(snap)
 
 
 @mcp.tool(
     name="update_colab_monitor_settings",
     title="Update Colab Monitor Settings",
-    description="Persist user preferences for the Colab Monitor dashboard (polling interval, default accelerator, billing day & monthly grant, idle/low-balance alerts, console history limit, auto update check, custom pricing URL, or cache resets).",
+    description="Persist user preferences for the Colab Monitor dashboard (polling interval, default accelerator, billing day & monthly grant, idle/low-balance alerts, console history limit, auto update check, custom pricing URL, dismiss update notice, or cache resets).",
     meta=APP_ONLY_META,
 )
 async def update_colab_monitor_settings(
@@ -489,6 +476,7 @@ async def update_colab_monitor_settings(
     console_history_limit: Optional[int] = None,
     reset_observed_rates: bool = False,
     clear_console_history: bool = False,
+    dismiss_update_version: Optional[str] = None,
 ) -> types.CallToolResult:
     if poll_interval_seconds is not None:
         val = int(poll_interval_seconds)
@@ -534,6 +522,12 @@ async def update_colab_monitor_settings(
         if url_err:
             return _error_result(url_err)
 
+    cleaned_dismiss: Optional[str] = None
+    if dismiss_update_version is not None:
+        cleaned_dismiss = (dismiss_update_version or "").strip().lstrip("vV")
+        if not cleaned_dismiss:
+            return _error_result("未指定要忽略的版本号")
+
     def _mutate(settings: dict[str, Any]) -> list[str]:
         notes: list[str] = []
         if poll_interval_seconds is not None:
@@ -574,31 +568,14 @@ async def update_colab_monitor_settings(
         if clear_console_history:
             settings["console_history"] = []
             notes.append("已清空控制台执行历史")
+        if cleaned_dismiss is not None:
+            settings["dismissed_update_version"] = cleaned_dismiss
+            notes.append(f"已忽略 v{cleaned_dismiss} 的更新提示")
         return notes
 
     _, notes = await asyncio.to_thread(update_settings, _mutate)
     notice = "、".join(notes) if notes else "设置已保存"
     return _tool_result(await asyncio.to_thread(_collect_snapshot, notice))
-
-
-@mcp.tool(
-    name="dismiss_colab_update",
-    title="Dismiss Plugin Update Notice",
-    description="Dismiss the bottom-right update notification popup for the specified version.",
-    meta=APP_ONLY_META,
-)
-async def dismiss_colab_update(version: str) -> types.CallToolResult:
-    cleaned = (version or "").strip().lstrip("vV")
-    if not cleaned:
-        return _error_result("未指定要忽略的版本号")
-
-    def _mutate(settings: dict[str, Any]) -> None:
-        settings["dismissed_update_version"] = cleaned
-
-    await asyncio.to_thread(update_settings, _mutate)
-    return _tool_result(
-        await asyncio.to_thread(_collect_snapshot, f"已忽略 v{cleaned} 的更新提示")
-    )
 
 
 @mcp.tool(
@@ -1102,54 +1079,44 @@ async def set_billing_day(
 
 
 @mcp.tool(
-    name="begin_colab_auth",
-    title="Begin Google Colab OAuth",
-    description="Start the Google OAuth2 authorization flow for Colab usage monitoring and direct runtime access.",
+    name="app_colab_auth",
+    title="Manage Google Colab OAuth",
+    description="App-only tool for Google Colab OAuth flow: action='begin' generates auth URL, action='complete' exchanges code, action='sign_out' removes stored credentials.",
     meta=APP_ONLY_META,
 )
-async def begin_colab_auth() -> types.CallToolResult:
-    try:
-        auth_url = await asyncio.to_thread(begin_oauth_flow)
-        payload = {"ok": True, "auth_url": auth_url}
-        return types.CallToolResult(
-            content=[types.TextContent(type="text", text=f"Auth URL generated: {auth_url}")],
-            structuredContent=payload,
+async def app_colab_auth(
+    action: Literal["begin", "complete", "sign_out"],
+    code: str = "",
+) -> types.CallToolResult:
+    act = (action or "").strip().lower()
+    if act == "begin":
+        try:
+            auth_url = await asyncio.to_thread(begin_oauth_flow)
+            payload = {"ok": True, "auth_url": auth_url}
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=f"Auth URL generated: {auth_url}")],
+                structuredContent=payload,
+            )
+        except Exception as exc:
+            return _error_result(f"启动授权失败：{exc}")
+    if act == "complete":
+        try:
+            await asyncio.to_thread(complete_oauth_flow, code)
+            snapshot = await asyncio.to_thread(
+                _collect_snapshot, "Google Colab 授权成功，直连模式已就绪"
+            )
+            return _tool_result(snapshot)
+        except (ValueError, RuntimeError) as exc:
+            return _error_result(str(exc))
+        except Exception as exc:
+            logger.warning("OAuth token exchange failed: %s", exc)
+            return _error_result(f"授权码验证失败：{exc}")
+    if act == "sign_out":
+        await asyncio.to_thread(sign_out)
+        return _tool_result(
+            await asyncio.to_thread(_collect_snapshot, "已退出 Google Colab 授权")
         )
-    except Exception as exc:
-        return _error_result(f"启动授权失败：{exc}")
-
-
-@mcp.tool(
-    name="complete_colab_auth",
-    title="Complete Google Colab OAuth",
-    description="Exchange the pasted Google authorization code and save credentials to the OS keyring.",
-    meta=APP_ONLY_META,
-)
-async def complete_colab_auth(code: str) -> types.CallToolResult:
-    try:
-        await asyncio.to_thread(complete_oauth_flow, code)
-        snapshot = await asyncio.to_thread(
-            _collect_snapshot, "Google Colab 授权成功，直连模式已就绪"
-        )
-        return _tool_result(snapshot)
-    except (ValueError, RuntimeError) as exc:
-        return _error_result(str(exc))
-    except Exception as exc:
-        logger.warning("OAuth token exchange failed: %s", exc)
-        return _error_result(f"授权码验证失败：{exc}")
-
-
-@mcp.tool(
-    name="sign_out_colab",
-    title="Sign Out Google Colab",
-    description="Remove stored Google Colab OAuth token from the OS keyring.",
-    meta=APP_ONLY_META,
-)
-async def sign_out_colab() -> types.CallToolResult:
-    await asyncio.to_thread(sign_out)
-    return _tool_result(
-        await asyncio.to_thread(_collect_snapshot, "已退出 Google Colab 授权")
-    )
+    return _error_result(f"不支持的授权操作：{action}")
 
 
 @mcp.tool(
@@ -1175,69 +1142,58 @@ async def interrupt_colab_kernel(session: str = "") -> types.CallToolResult:
 
 
 @mcp.tool(
-    name="app_start_colab_code",
-    title="Start Streaming Console Code Job",
-    description="App-only tool to launch a streaming Python/IPython job on Google Colab so the dashboard can poll live output and interrupt execution.",
+    name="app_console_job",
+    title="Manage Streaming Console Code Job",
+    description="App-only tool for streaming dashboard console jobs: action='start' launches execution, action='poll' fetches incremental output, action='interrupt' interrupts the running job.",
     meta=APP_ONLY_META,
 )
-async def app_start_colab_code(
-    code: str,
+async def app_console_job(
+    action: Literal["start", "poll", "interrupt"],
+    job_id: str = "",
+    code: str = "",
     session: str = "",
     accelerator: str = "",
     high_mem: bool = False,
     auto_create: bool = True,
 ) -> types.CallToolResult:
-    try:
-        view = await asyncio.to_thread(
-            job_manager.start_job,
-            code=code,
-            session=session,
-            accelerator=accelerator,
-            high_mem=high_mem,
-            auto_create=auto_create,
-        )
-        return types.CallToolResult(
-            content=[types.TextContent(type="text", text=f"Started job {view['job_id']}")],
-            structuredContent=view,
-        )
-    except Exception as exc:
-        return _error_result(f"启动执行失败：{exc}")
-
-
-@mcp.tool(
-    name="app_poll_colab_job",
-    title="Poll Streaming Console Code Job",
-    description="App-only tool to fetch incremental live stdout/stderr/display output and completion status for a streaming console job.",
-    meta=APP_ONLY_META,
-)
-async def app_poll_colab_job(job_id: str) -> types.CallToolResult:
-    try:
-        view = await asyncio.to_thread(job_manager.get_job_view, job_id)
-        if view.get("finished"):
-            view["snapshot"] = await asyncio.to_thread(_collect_snapshot)
-        return types.CallToolResult(
-            content=[types.TextContent(type="text", text=f"Job {job_id}: {view['status']}")],
-            structuredContent=view,
-        )
-    except Exception as exc:
-        return _error_result(f"查询执行进度失败：{exc}")
-
-
-@mcp.tool(
-    name="app_interrupt_colab_job",
-    title="Interrupt Streaming Console Code Job",
-    description="App-only tool to interrupt an active streaming console job by job_id.",
-    meta=APP_ONLY_META,
-)
-async def app_interrupt_colab_job(job_id: str) -> types.CallToolResult:
-    try:
-        res = await asyncio.to_thread(job_manager.interrupt_job, job_id)
-        return types.CallToolResult(
-            content=[types.TextContent(type="text", text=f"Interrupted job {job_id}")],
-            structuredContent=res,
-        )
-    except Exception as exc:
-        return _error_result(f"中断执行失败：{exc}")
+    act = (action or "").strip().lower()
+    if act == "start":
+        try:
+            view = await asyncio.to_thread(
+                job_manager.start_job,
+                code=code,
+                session=session,
+                accelerator=accelerator,
+                high_mem=high_mem,
+                auto_create=auto_create,
+            )
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=f"Started job {view['job_id']}")],
+                structuredContent=view,
+            )
+        except Exception as exc:
+            return _error_result(f"启动执行失败：{exc}")
+    if act == "poll":
+        try:
+            view = await asyncio.to_thread(job_manager.get_job_view, job_id)
+            if view.get("finished"):
+                view["snapshot"] = await asyncio.to_thread(_collect_snapshot)
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=f"Job {job_id}: {view['status']}")],
+                structuredContent=view,
+            )
+        except Exception as exc:
+            return _error_result(f"查询执行进度失败：{exc}")
+    if act == "interrupt":
+        try:
+            res = await asyncio.to_thread(job_manager.interrupt_job, job_id)
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=f"Interrupted job {job_id}")],
+                structuredContent=res,
+            )
+        except Exception as exc:
+            return _error_result(f"中断执行失败：{exc}")
+    return _error_result(f"不支持的控制台作业操作：{action}")
 
 
 @mcp.tool(

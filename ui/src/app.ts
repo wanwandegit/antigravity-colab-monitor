@@ -337,8 +337,8 @@ async function handleCheckUpdate() {
   render();
   try {
     const res = await app.callServerTool({
-      name: "check_colab_monitor_update",
-      arguments: {},
+      name: "get_colab_status",
+      arguments: { check_update: true },
     });
     if (res.isError) {
       showToast("检查更新失败，请稍后重试", "error");
@@ -359,8 +359,8 @@ async function handleDismissUpdate(version: string) {
   render();
   try {
     const res = await app.callServerTool({
-      name: "dismiss_colab_update",
-      arguments: { version },
+      name: "update_colab_monitor_settings",
+      arguments: { dismiss_update_version: version },
     });
     if (!res.isError) {
       applySnapshotFromResult(res);
@@ -380,8 +380,8 @@ async function handleBeginAuth() {
   render();
   try {
     const res = await app.callServerTool({
-      name: "begin_colab_auth",
-      arguments: {},
+      name: "app_colab_auth",
+      arguments: { action: "begin" },
     });
     const sc: any = res.structuredContent;
     if (res.isError || !sc?.ok || !sc?.auth_url) {
@@ -418,8 +418,8 @@ async function handleCompleteAuth() {
   render();
   try {
     const res = await app.callServerTool({
-      name: "complete_colab_auth",
-      arguments: { code },
+      name: "app_colab_auth",
+      arguments: { action: "complete", code },
     });
     const sc: any = res.structuredContent;
     if (res.isError || sc?.ok === false) {
@@ -438,8 +438,8 @@ async function handleCompleteAuth() {
 async function handleSignOut() {
   try {
     const res = await app.callServerTool({
-      name: "sign_out_colab",
-      arguments: {},
+      name: "app_colab_auth",
+      arguments: { action: "sign_out" },
     });
     state.lastExecResult = null;
     state.lastExecError = null;
@@ -586,8 +586,8 @@ async function pollConsoleJob(jobId: string) {
   if (!state.consoleRunning || state.consoleJobId !== jobId) return;
   try {
     const res = await app.callServerTool({
-      name: "app_poll_colab_job",
-      arguments: { job_id: jobId },
+      name: "app_console_job",
+      arguments: { action: "poll", job_id: jobId },
     });
     if (state.consoleJobId !== jobId) return;
     const sc: any = res.structuredContent;
@@ -700,8 +700,9 @@ async function handleRunConsoleCode() {
 
   try {
     const res = await app.callServerTool({
-      name: "app_start_colab_code",
+      name: "app_console_job",
       arguments: {
+        action: "start",
         code: trimmed,
         session: sessionArg,
         accelerator: accelArg,
@@ -741,8 +742,8 @@ async function handleInterruptConsole() {
   render();
   try {
     const res = await app.callServerTool({
-      name: "app_interrupt_colab_job",
-      arguments: { job_id: state.consoleJobId },
+      name: "app_console_job",
+      arguments: { action: "interrupt", job_id: state.consoleJobId },
     });
     const sc: any = res.structuredContent;
     if (res.isError || sc?.ok === false) {
@@ -922,8 +923,8 @@ async function refreshPricingNow() {
   render();
   try {
     const res = await app.callServerTool({
-      name: "refresh_colab_pricing",
-      arguments: {},
+      name: "get_colab_status",
+      arguments: { refresh_pricing: true },
     });
     if (res.isError) {
       showToast("刷新机型与费率失败，请稍后重试", "error");

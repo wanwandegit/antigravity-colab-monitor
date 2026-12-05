@@ -18,9 +18,34 @@ def isolated_data_dir(tmp_path):
 async def test_all_tools_registered_async_and_clean_schemas():
     tools = await server.mcp.list_tools()
     tool_names = {t.name for t in tools}
-    assert len(tools) == 28
-    assert "app_run_colab_code" not in tool_names
-    assert "stop_colab_assignment" not in tool_names
+    assert len(tools) == 21
+
+    removed = {
+        "app_run_colab_code",
+        "stop_colab_assignment",
+        "refresh_colab_pricing",
+        "check_colab_monitor_update",
+        "dismiss_colab_update",
+        "begin_colab_auth",
+        "complete_colab_auth",
+        "sign_out_colab",
+        "app_start_colab_code",
+        "app_poll_colab_job",
+        "app_interrupt_colab_job",
+    }
+    assert tool_names.isdisjoint(removed)
+
+    app_only = {
+        t.name
+        for t in tools
+        if (t.meta or {}).get("ui", {}).get("visibility") == ["app"]
+    }
+    assert app_only == {
+        "update_colab_monitor_settings",
+        "app_colab_auth",
+        "app_console_job",
+        "app_upload_colab_file",
+    }
 
     for tool in tools:
         props = tool.input_schema.get("properties") or {}
@@ -28,6 +53,56 @@ async def test_all_tools_registered_async_and_clean_schemas():
 
         fn = getattr(server, tool.name)
         assert inspect.iscoroutinefunction(fn), f"Tool {tool.name} should be async"
+
+
+@pytest.mark.asyncio
+async def test_get_colab_status_refresh_pricing_and_check_update(
+    isolated_data_dir, monkeypatch
+):
+    calls: list[tuple] = []
+
+    def fake_collect(notice=None, force_pricing_refresh=False, force_update_check=False):
+        calls.append((notice, force_pricing_refresh, force_update_check))
+        return {
+            "updated_at": "2026-04-01T00:00:00+00:00",
+            "cloud": {
+                "authenticated": True,
+                "pricing_meta": {
+                    "source": "remote",
+                    "observed_count": 2,
+                    "sync_error": None,
+                },
+            },
+            "update": {
+                "current_version": "0.6.0",
+                "latest_version": "0.7.0",
+                "has_update": True,
+                "dismissed": True,
+                "error": None,
+            },
+            "notice": notice,
+        }
+
+    monkeypatch.setattr(server, "_collect_snapshot", fake_collect)
+    settings_mod.save_settings({"dismissed_update_version": "0.7.0"})
+
+    plain = await server.get_colab_status()
+    assert not plain.is_error
+    assert plain.structured_content["notice"] is None
+    assert calls[-1] == (None, False, False)
+
+    refreshed = await server.get_colab_status(refresh_pricing=True)
+    assert not refreshed.is_error
+    assert "远端最新费率表" in refreshed.structured_content["notice"]
+    assert "2 项实测费率" in refreshed.structured_content["notice"]
+    assert calls[-1] == (None, True, False)
+
+    checked = await server.get_colab_status(check_update=True)
+    assert not checked.is_error
+    assert "发现新版本 v0.7.0" in checked.structured_content["notice"]
+    assert checked.structured_content["update"]["dismissed"] is False
+    assert "dismissed_update_version" not in settings_mod.load_settings()
+    assert calls[-1] == (None, False, True)
 
 
 @pytest.mark.asyncio
@@ -98,7 +173,9 @@ async def test_update_settings_validation_and_persistence(isolated_data_dir, mon
 
 
 @pytest.mark.asyncio
-async def test_dismiss_update_and_billing_day(isolated_data_dir, monkeypatch):
+async def test_dismiss_update_via_settings_and_billing_day(
+    isolated_data_dir, monkeypatch
+):
     monkeypatch.setattr(
         server,
         "_collect_snapshot",
@@ -109,12 +186,13 @@ async def test_dismiss_update_and_billing_day(isolated_data_dir, monkeypatch):
         },
     )
 
-    err = await server.dismiss_colab_update("")
+    err = await server.update_colab_monitor_settings(dismiss_update_version="")
     assert err.is_error is True
 
-    ok = await server.dismiss_colab_update("v0.5.0")
+    ok = await server.update_colab_monitor_settings(dismiss_update_version="v0.7.0")
     assert not ok.is_error
-    assert settings_mod.load_settings()["dismissed_update_version"] == "0.5.0"
+    assert settings_mod.load_settings()["dismissed_update_version"] == "0.7.0"
+    assert ok.structured_content["notice"] == "已忽略 v0.7.0 的更新提示"
 
     bad_day = await server.set_billing_day(99)
     assert bad_day.is_error is True
@@ -122,3 +200,84 @@ async def test_dismiss_update_and_billing_day(isolated_data_dir, monkeypatch):
     ok_day = await server.set_billing_day(18, 200)
     assert not ok_day.is_error
     assert settings_mod.load_settings()["billing_day"] == 18
+
+
+@pytest.mark.asyncio
+async def test_app_colab_auth_actions(isolated_data_dir, monkeypatch):
+    monkeypatch.setattr(server, "begin_oauth_flow", lambda: "https://auth.example/oauth")
+    completed_codes: list[str] = []
+    monkeypatch.setattr(
+        server, "complete_oauth_flow", lambda c: completed_codes.append(c)
+    )
+    signed_out: list[bool] = []
+    monkeypatch.setattr(server, "sign_out", lambda: signed_out.append(True))
+    monkeypatch.setattr(
+        server,
+        "_collect_snapshot",
+        lambda notice=None, **kw: {
+            "updated_at": "2026-04-01T00:00:00+00:00",
+            "cloud": {"authenticated": True},
+            "notice": notice,
+        },
+    )
+
+    res_begin = await server.app_colab_auth(action="begin")
+    assert not res_begin.is_error
+    assert res_begin.structured_content["auth_url"] == "https://auth.example/oauth"
+
+    res_complete = await server.app_colab_auth(action="complete", code="code-123")
+    assert not res_complete.is_error
+    assert completed_codes == ["code-123"]
+    assert "授权成功" in res_complete.structured_content["notice"]
+
+    res_signout = await server.app_colab_auth(action="sign_out")
+    assert not res_signout.is_error
+    assert signed_out == [True]
+    assert "已退出" in res_signout.structured_content["notice"]
+
+    res_bad = await server.app_colab_auth(action="invalid")  # type: ignore[arg-type]
+    assert res_bad.is_error is True
+
+
+@pytest.mark.asyncio
+async def test_app_console_job_actions(isolated_data_dir, monkeypatch):
+    monkeypatch.setattr(
+        server.job_manager,
+        "start_job",
+        lambda **kw: {"ok": True, "job_id": "job-42", "status": "starting", "args": kw},
+    )
+    monkeypatch.setattr(
+        server.job_manager,
+        "get_job_view",
+        lambda jid: {"ok": True, "job_id": jid, "status": "done", "finished": True},
+    )
+    monkeypatch.setattr(
+        server.job_manager,
+        "interrupt_job",
+        lambda jid: {"ok": True, "job_id": jid, "interrupting": True},
+    )
+    monkeypatch.setattr(
+        server,
+        "_collect_snapshot",
+        lambda notice=None, **kw: {
+            "updated_at": "2026-04-01T00:00:00+00:00",
+            "cloud": {"authenticated": True},
+            "notice": notice,
+        },
+    )
+
+    res_start = await server.app_console_job(action="start", code="print(1)", accelerator="T4")
+    assert not res_start.is_error
+    assert res_start.structured_content["job_id"] == "job-42"
+
+    res_poll = await server.app_console_job(action="poll", job_id="job-42")
+    assert not res_poll.is_error
+    assert res_poll.structured_content["finished"] is True
+    assert "snapshot" in res_poll.structured_content
+
+    res_int = await server.app_console_job(action="interrupt", job_id="job-42")
+    assert not res_int.is_error
+    assert res_int.structured_content["interrupting"] is True
+
+    res_bad = await server.app_console_job(action="unknown")  # type: ignore[arg-type]
+    assert res_bad.is_error is True
