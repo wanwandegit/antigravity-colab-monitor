@@ -17,7 +17,10 @@ def isolated_data_dir(tmp_path):
 @pytest.mark.asyncio
 async def test_all_tools_registered_async_and_clean_schemas():
     tools = await server.mcp.list_tools()
-    assert len(tools) == 30
+    tool_names = {t.name for t in tools}
+    assert len(tools) == 28
+    assert "app_run_colab_code" not in tool_names
+    assert "stop_colab_assignment" not in tool_names
 
     for tool in tools:
         props = tool.input_schema.get("properties") or {}

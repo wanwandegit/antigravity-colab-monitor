@@ -1102,68 +1102,6 @@ async def set_billing_day(
 
 
 @mcp.tool(
-    name="app_run_colab_code",
-    title="Dashboard Quick Execute on Colab",
-    description="App-only tool for running code from the Colab Monitor dashboard UI with inline image previews and refreshed snapshot.",
-    meta=APP_ONLY_META,
-)
-async def app_run_colab_code(
-    code: str,
-    session: str = "",
-    accelerator: str = "",
-    high_mem: bool = False,
-    auto_create: bool = True,
-    ctx: Optional[Context] = None,
-) -> types.CallToolResult:
-    await _report_progress(ctx, 0.1, 1.0, "正在直连控制台执行代码…")
-    try:
-        res = await asyncio.to_thread(
-            engine.run_code,
-            code=code,
-            session=session,
-            accelerator=accelerator,
-            high_mem=high_mem,
-            auto_create=auto_create,
-            auto_stop=False,
-            timeout=180.0,
-            include_image_preview=True,
-        )
-        if res.get("endpoint"):
-            mark_endpoint_active(str(res["endpoint"]))
-        preview_bits = [
-            str(res.get("stdout") or "").strip(),
-            str(res.get("display") or "").strip(),
-            str(res.get("stderr") or "").strip(),
-        ]
-        if res.get("errors"):
-            first_err = res["errors"][0]
-            preview_bits.append(f"{first_err.get('ename')}: {first_err.get('evalue')}")
-        preview_text = " | ".join(b for b in preview_bits if b)[:300]
-        await asyncio.to_thread(
-            append_console_history,
-            {
-                "id": uuid.uuid4().hex[:10],
-                "timestamp": datetime.now(timezone.utc).isoformat(),
-                "code": code,
-                "session": res.get("session") or session,
-                "hardware": res.get("hardware") or accelerator or "CPU",
-                "ok": bool(res.get("ok")),
-                "elapsed_seconds": res.get("elapsed_seconds"),
-                "output_preview": preview_text,
-            },
-        )
-        snapshot = await asyncio.to_thread(_collect_snapshot)
-        await _report_progress(ctx, 1.0, 1.0, "执行完成")
-        payload = {"ok": res["ok"], "execution": res, "snapshot": snapshot}
-        return types.CallToolResult(
-            content=[types.TextContent(type="text", text=format_exec_summary(res))],
-            structuredContent=payload,
-        )
-    except Exception as exc:
-        return _error_result(f"执行失败：{exc}")
-
-
-@mcp.tool(
     name="begin_colab_auth",
     title="Begin Google Colab OAuth",
     description="Start the Google OAuth2 authorization flow for Colab usage monitoring and direct runtime access.",
@@ -1334,16 +1272,6 @@ async def app_upload_colab_file(
         )
     except Exception as exc:
         return _error_result(f"上传文件失败：{exc}")
-
-
-@mcp.tool(
-    name="stop_colab_assignment",
-    title="Stop Colab Assignment",
-    description="App alias to stop an active Google Colab cloud runtime by endpoint ID.",
-    meta=APP_ONLY_META,
-)
-async def stop_colab_assignment(endpoint: str) -> types.CallToolResult:
-    return await stop_colab_runtime(endpoint)
 
 
 def main() -> None:
