@@ -71,7 +71,13 @@ export function renderSettingsPanel(snap: Snapshot): string {
       </div>
 
       <div class="settings-group">
-        <div class="settings-group-title">计算单元发放周期（自然月同号发放 · 每批 90 天有效）</div>
+        <div class="settings-group-title">
+          计算单元发放周期（当前账号${
+            snap.cloud.email
+              ? `：${escapeHtml(snap.cloud.account_label ? `${snap.cloud.account_label} · ${snap.cloud.email}` : snap.cloud.email)}`
+              : ""
+          } · 自然月同号发放 · 每批 90 天有效）
+        </div>
         <div class="settings-grid">
           <div class="field-col">
             <label class="field-label" for="set-billing-day">每月发放日</label>
@@ -166,7 +172,7 @@ export function renderSettingsPanel(snap: Snapshot): string {
         <div class="card-head">
           <div class="item-top">
             <span class="settings-group-title">版本与更新</span>
-            <span class="tag">v${escapeHtml(upd?.current_version || "0.6.0")}</span>
+            <span class="tag">v${escapeHtml(upd?.current_version || "0.7.0")}</span>
             ${updateStatusHtml}
           </div>
           <button id="btn-check-update" class="btn btn-secondary btn-sm" ${state.checkingUpdate ? "disabled" : ""}>
@@ -208,7 +214,7 @@ export function renderSettingsPanel(snap: Snapshot): string {
                     <button id="btn-cancel-sign-out" class="btn btn-ghost btn-sm">取消</button>
                   </div>
                 `
-                : `<button id="btn-ask-sign-out" class="btn btn-outline-danger btn-sm">退出 Google 授权</button>`
+                : `<button id="btn-ask-sign-out" class="btn btn-outline-danger btn-sm">退出当前账号授权</button>`
             }
           </div>
         </div>

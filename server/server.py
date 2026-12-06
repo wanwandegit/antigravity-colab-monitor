@@ -3,9 +3,12 @@
 import argparse
 import asyncio
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import logging
 import os
 import sys
+import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -29,9 +32,12 @@ from auth_adapter import (  # noqa: E402
     create_colab_client,
     fetch_raw_ccu_info,
     get_user_email,
+    load_credentials_for_account,
     load_credentials_silent,
+    rename_account,
     shape_display_label,
     sign_out,
+    switch_account,
 )
 from colab_engine import (  # noqa: E402
     ColabEngine,
@@ -63,11 +69,17 @@ from settings import (  # noqa: E402
     MIN_CONSOLE_HISTORY_LIMIT,
     MIN_MONTHLY_GRANT_UNITS,
     PLUGIN_ROOT,
+    account_sessions_path,
     append_console_history,
     collect_preferences,
+    get_account_settings,
+    get_active_account_id,
     get_console_history,
     get_data_dir,
+    get_mutable_account_bucket,
+    list_registered_accounts,
     load_settings,
+    resolve_account_id,
     save_settings,
     set_data_dir,
     update_settings,
@@ -96,7 +108,20 @@ engine = ColabEngine(
     get_data_dir=get_data_dir,
     load_settings=load_settings,
     save_settings=save_settings,
+    get_credentials_for_account=load_credentials_for_account,
 )
+
+OTHER_ACCOUNTS_CACHE_TTL_SEC = 45.0
+_other_accounts_cache_lock = threading.Lock()
+_other_accounts_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+
+
+def _invalidate_accounts_cache(account_id: Optional[str] = None) -> None:
+    with _other_accounts_cache_lock:
+        if account_id:
+            _other_accounts_cache.pop(account_id, None)
+        else:
+            _other_accounts_cache.clear()
 
 
 def _record_console_history(
@@ -104,6 +129,7 @@ def _record_console_history(
     res: dict[str, Any],
     fallback_session: str = "",
     fallback_hw: str = "CPU",
+    account: str = "",
 ) -> None:
     if res.get("endpoint"):
         mark_endpoint_active(str(res["endpoint"]))
@@ -126,6 +152,7 @@ def _record_console_history(
             "ok": bool(res.get("ok")),
             "elapsed_seconds": res.get("elapsed_seconds"),
             "output_preview": preview_text,
+            "account": account,
         }
     )
 
@@ -149,6 +176,7 @@ def _on_console_job_finished(job: ConsoleJob) -> None:
         res=res,
         fallback_session=job.session,
         fallback_hw=job.hardware,
+        account=job.account,
     )
 
 
@@ -182,37 +210,210 @@ async def _report_progress(
         logger.debug("Progress notification skipped: %s", exc)
 
 
+def _fetch_single_account_brief(
+    acct: dict[str, Any], force_refresh: bool = False
+) -> dict[str, Any]:
+    aid = acct["id"]
+    now = time.monotonic()
+    if not force_refresh:
+        with _other_accounts_cache_lock:
+            cached = _other_accounts_cache.get(aid)
+            if cached and (now - cached[0]) < OTHER_ACCOUNTS_CACHE_TTL_SEC:
+                return {**acct, **cached[1]}
+
+    creds, err, _ = load_credentials_for_account(account=aid)
+    if creds is None:
+        summary = {
+            "authenticated": False,
+            "balance": None,
+            "rate_hourly": 0.0,
+            "assignments_count": 0,
+            "error": err or "未授权",
+        }
+    else:
+        try:
+            sess, _ = create_colab_client(creds)
+            raw = fetch_raw_ccu_info(sess, timeout=6.0)
+            summary = {
+                "authenticated": True,
+                "balance": round(float(raw.get("currentBalance", 0.0)), 2),
+                "rate_hourly": round(float(raw.get("consumptionRateHourly", 0.0)), 2),
+                "assignments_count": int(raw.get("assignmentsCount", 0)),
+                "error": None,
+            }
+        except Exception as exc:
+            logger.debug("Brief CCU check failed for %s: %s", aid, exc)
+            summary = {
+                "authenticated": True,
+                "balance": None,
+                "rate_hourly": 0.0,
+                "assignments_count": 0,
+                "error": str(exc),
+            }
+
+    with _other_accounts_cache_lock:
+        _other_accounts_cache[aid] = (now, summary)
+    return {**acct, **summary}
+
+
+def _collect_accounts_overview(
+    settings: dict[str, Any],
+    viewed_account_id: Optional[str],
+    viewed_cloud: dict[str, Any],
+    force_all: bool = False,
+) -> dict[str, Any]:
+    registered = list_registered_accounts(settings)
+    active_id = get_active_account_id(settings) or viewed_account_id
+    if not registered:
+        return {
+            "active_id": active_id,
+            "count": 0,
+            "items": [],
+            "other_active_count": 0,
+            "other_rate_hourly": 0.0,
+            "other_burning_accounts": [],
+        }
+
+    viewed_usage = viewed_cloud.get("usage") or {}
+    others = [a for a in registered if a["id"] != viewed_account_id]
+
+    other_results: dict[str, dict[str, Any]] = {}
+    if len(others) == 1:
+        item = _fetch_single_account_brief(others[0], force_refresh=force_all)
+        other_results[item["id"]] = item
+    elif len(others) > 1:
+        with ThreadPoolExecutor(max_workers=min(4, len(others))) as pool:
+            futs = [
+                pool.submit(_fetch_single_account_brief, a, force_all)
+                for a in others
+            ]
+            for fut in futs:
+                try:
+                    item = fut.result(timeout=10.0)
+                    other_results[item["id"]] = item
+                except Exception as exc:
+                    logger.debug("Background account summary future failed: %s", exc)
+
+    items: list[dict[str, Any]] = []
+    other_active_count = 0
+    other_rate_hourly = 0.0
+    other_burning: list[dict[str, Any]] = []
+
+    for acct in registered:
+        aid = acct["id"]
+        if aid == viewed_account_id:
+            bal = viewed_usage.get("balance")
+            rate = float(viewed_usage.get("rate_hourly") or 0.0)
+            cnt = int(
+                viewed_usage.get("assignments_count")
+                if viewed_usage.get("assignments_count") is not None
+                else len(viewed_cloud.get("assignments") or [])
+            )
+            entry = {
+                **acct,
+                "active": aid == active_id,
+                "authenticated": bool(viewed_cloud.get("authenticated")),
+                "balance": bal,
+                "rate_hourly": round(rate, 2),
+                "assignments_count": cnt,
+                "error": viewed_cloud.get("error"),
+            }
+            with _other_accounts_cache_lock:
+                _other_accounts_cache[aid] = (
+                    time.monotonic(),
+                    {
+                        "authenticated": entry["authenticated"],
+                        "balance": entry["balance"],
+                        "rate_hourly": entry["rate_hourly"],
+                        "assignments_count": entry["assignments_count"],
+                        "error": entry["error"],
+                    },
+                )
+        else:
+            entry = other_results.get(
+                aid,
+                {
+                    **acct,
+                    "active": aid == active_id,
+                    "authenticated": True,
+                    "balance": None,
+                    "rate_hourly": 0.0,
+                    "assignments_count": 0,
+                    "error": None,
+                },
+            )
+            entry["active"] = aid == active_id
+            cnt = int(entry.get("assignments_count") or 0)
+            rate = float(entry.get("rate_hourly") or 0.0)
+            if cnt > 0 or rate > 0:
+                other_active_count += max(cnt, 1 if rate > 0 else 0)
+                other_rate_hourly += rate
+                other_burning.append(
+                    {
+                        "id": aid,
+                        "email": entry["email"],
+                        "label": entry.get("label") or "",
+                        "assignments_count": cnt,
+                        "rate_hourly": round(rate, 2),
+                    }
+                )
+        items.append(entry)
+
+    return {
+        "active_id": active_id,
+        "count": len(items),
+        "items": items,
+        "other_active_count": other_active_count,
+        "other_rate_hourly": round(other_rate_hourly, 2),
+        "other_burning_accounts": other_burning,
+    }
+
+
 def _collect_colab_cloud(
     force_pricing_refresh: bool = False,
-) -> tuple[dict[str, Any], Optional[str]]:
+    account: str = "",
+) -> tuple[dict[str, Any], Optional[str], Optional[str]]:
     settings = load_settings()
-    renewal = compute_renewal_info(settings)
     base_catalog, pricing_meta = load_pricing_catalog(
         force_remote=force_pricing_refresh
     )
 
-    creds, auth_error = load_credentials_silent()
+    creds, auth_error, resolved_aid = load_credentials_for_account(account=account)
+    # Reload settings in case first-run legacy migration just registered an account
+    settings = load_settings()
+    acct_settings = get_account_settings(settings, resolved_aid)
+    renewal = compute_renewal_info(acct_settings)
+    acct_label = str(acct_settings.get("label") or "").strip() if resolved_aid else ""
+
     if creds is None:
         merged_catalog, obs_count = build_merged_catalog(
             base_catalog, pricing_meta["source"], settings, [], [], []
         )
         pricing_meta["observed_count"] = obs_count
-        return {
-            "authenticated": False,
-            "direct_mode": True,
-            "email": None,
-            "error": auth_error,
-            "usage": None,
-            "eligible_gpus": [],
-            "ineligible_gpus": [],
-            "eligible_tpus": [],
-            "renewal": renewal,
-            "hardware_catalog": merged_catalog,
-            "pricing_meta": pricing_meta,
-            "assignments": [],
-        }, None
+        return (
+            {
+                "authenticated": False,
+                "direct_mode": True,
+                "account_id": resolved_aid,
+                "account_label": acct_label,
+                "email": acct_settings.get("email") if resolved_aid else None,
+                "error": auth_error,
+                "usage": None,
+                "eligible_gpus": [],
+                "ineligible_gpus": [],
+                "eligible_tpus": [],
+                "renewal": renewal,
+                "hardware_catalog": merged_catalog,
+                "pricing_meta": pricing_meta,
+                "assignments": [],
+            },
+            None,
+            resolved_aid,
+        )
 
-    email = get_user_email(creds)
+    email = get_user_email(creds) or (
+        str(acct_settings.get("email")) if acct_settings.get("email") else resolved_aid
+    )
     session, client = create_colab_client(creds)
 
     usage_data: Optional[dict[str, Any]] = None
@@ -238,18 +439,26 @@ def _collect_colab_cloud(
         eligible_gpus = list(raw_ccu.get("eligibleGpus") or [])
         ineligible_gpus = list(raw_ccu.get("ineligibleGpus") or [])
         eligible_tpus = list(raw_ccu.get("eligibleTpus") or [])
-        updated_settings, auto_notice = update_balance_tracking(balance)
+        updated_settings, auto_notice = update_balance_tracking(
+            balance, account_id=resolved_aid
+        )
         if updated_settings:
             settings = updated_settings
-        renewal = compute_renewal_info(settings)
-        renewal["next_expiring"] = compute_expiring_info(settings, balance)
+            acct_settings = get_account_settings(settings, resolved_aid)
+        renewal = compute_renewal_info(acct_settings)
+        renewal["next_expiring"] = compute_expiring_info(acct_settings, balance)
     except Exception as exc:
         logger.warning("Failed fetching Colab CCU info: %s", exc)
         errors.append(f"用量查询失败: {exc}")
 
     local_by_endpoint = {}
     try:
-        local_sessions = StateStore().list()
+        store = (
+            StateStore(str(account_sessions_path(resolved_aid)))
+            if resolved_aid
+            else StateStore()
+        )
+        local_sessions = store.list()
         local_by_endpoint = {s.endpoint: s for s in local_sessions.values()}
     except Exception as exc:
         logger.debug("Failed reading local colab-cli store: %s", exc)
@@ -257,7 +466,7 @@ def _collect_colab_cloud(
     try:
         assignments = client.list_assignments()
         active_eps = {a.endpoint for a in assignments}
-        engine.prune_specs_cache(active_eps)
+        engine.prune_specs_cache(active_eps, account_id=resolved_aid)
         for a in assignments:
             hw_label = hardware_label(a.accelerator.value)
             local = local_by_endpoint.get(a.endpoint)
@@ -289,7 +498,7 @@ def _collect_colab_cloud(
                     "kernel_status": kernel_status,
                     "running_task": local.running if local else None,
                     "last_execution": last_exec_str,
-                    "specs": engine.get_cached_specs(a.endpoint),
+                    "specs": engine.get_cached_specs(a.endpoint, account_id=resolved_aid),
                 }
             )
     except Exception as exc:
@@ -333,29 +542,38 @@ def _collect_colab_cloud(
                 else cat.get("rate_standard_source")
             )
 
-    return {
-        "authenticated": True,
-        "direct_mode": True,
-        "email": email,
-        "error": "; ".join(errors) if errors else None,
-        "usage": usage_data,
-        "eligible_gpus": eligible_gpus,
-        "ineligible_gpus": ineligible_gpus,
-        "eligible_tpus": eligible_tpus,
-        "renewal": renewal,
-        "hardware_catalog": merged_catalog,
-        "pricing_meta": pricing_meta,
-        "assignments": assignments_data,
-    }, auto_notice
+    return (
+        {
+            "authenticated": True,
+            "direct_mode": True,
+            "account_id": resolved_aid,
+            "account_label": acct_label,
+            "email": email,
+            "error": "; ".join(errors) if errors else None,
+            "usage": usage_data,
+            "eligible_gpus": eligible_gpus,
+            "ineligible_gpus": ineligible_gpus,
+            "eligible_tpus": eligible_tpus,
+            "renewal": renewal,
+            "hardware_catalog": merged_catalog,
+            "pricing_meta": pricing_meta,
+            "assignments": assignments_data,
+        },
+        auto_notice,
+        resolved_aid,
+    )
 
 
 def _collect_snapshot(
     notice: Optional[str] = None,
     force_pricing_refresh: bool = False,
     force_update_check: bool = False,
+    account: str = "",
+    force_all_accounts: bool = False,
 ) -> dict[str, Any]:
-    cloud, auto_notice = _collect_colab_cloud(
-        force_pricing_refresh=force_pricing_refresh
+    cloud, auto_notice, viewed_aid = _collect_colab_cloud(
+        force_pricing_refresh=force_pricing_refresh,
+        account=account,
     )
     settings = load_settings()
     update_info = collect_update_info(settings, force_check=force_update_check)
@@ -364,12 +582,20 @@ def _collect_snapshot(
         cloud.get("assignments") or [],
         cloud.get("usage"),
         prefs,
+        account_id=viewed_aid,
+    )
+    accounts_overview = _collect_accounts_overview(
+        settings,
+        viewed_account_id=viewed_aid,
+        viewed_cloud=cloud,
+        force_all=force_all_accounts,
     )
     history = get_console_history(settings)
     final_notice = notice or auto_notice
     return {
         "updated_at": datetime.now(timezone.utc).isoformat(),
         "cloud": cloud,
+        "accounts": accounts_overview,
         "preferences": prefs,
         "alerts": alerts,
         "console_history": history,
@@ -419,14 +645,18 @@ async def open_colab_monitor() -> types.CallToolResult:
 @mcp.tool(
     name="get_colab_status",
     title="Get Colab Status",
-    description="Fetch live Google Colab Compute Units balance, burn rate, eligible GPUs/TPUs, per-model billing rates, monthly renewal info, and active cloud runtimes (with kernel state). Set refresh_pricing=True to force-sync the remote billing catalog, or check_update=True to check GitHub for plugin updates.",
+    description="Fetch live Google Colab Compute Units balance, burn rate, eligible GPUs/TPUs, per-model billing rates, monthly renewal info, and active cloud runtimes (with kernel state). Set refresh_pricing=True to force-sync the remote billing catalog, check_update=True to check GitHub updates, account='<email or label>' to inspect a specific connected account, or all_accounts=True to refresh balances and active runtimes across all connected accounts.",
     meta=MODEL_AND_APP_META,
 )
 async def get_colab_status(
     refresh_pricing: bool = False,
     check_update: bool = False,
+    account: str = "",
+    all_accounts: bool = False,
 ) -> types.CallToolResult:
-    snap = await asyncio.to_thread(_collect_snapshot, None, refresh_pricing, check_update)
+    snap = await asyncio.to_thread(
+        _collect_snapshot, None, refresh_pricing, check_update, account, all_accounts
+    )
     notices: list[str] = []
     if refresh_pricing:
         pm = snap["cloud"].get("pricing_meta") or {}
@@ -538,16 +768,17 @@ async def app_update_settings(
             )
         if auto_check_updates is not None:
             settings["auto_check_updates"] = bool(auto_check_updates)
+        acct_bucket = get_mutable_account_bucket(settings)
         if billing_day is not None:
             d = int(billing_day)
             if d == 0:
-                settings.pop("billing_day", None)
-                settings.pop("billing_day_source", None)
+                acct_bucket.pop("billing_day", None)
+                acct_bucket.pop("billing_day_source", None)
             else:
-                settings["billing_day"] = d
-                settings["billing_day_source"] = "manual"
+                acct_bucket["billing_day"] = d
+                acct_bucket["billing_day_source"] = "manual"
         if monthly_grant_units is not None:
-            settings["monthly_grant_units"] = int(monthly_grant_units)
+            acct_bucket["monthly_grant_units"] = int(monthly_grant_units)
         if pricing_url is not None:
             if normalized_url is None:
                 settings.pop("pricing_url", None)
@@ -598,6 +829,7 @@ async def create_colab_runtime(
     packages: Optional[list[str]] = None,
     env: Optional[dict[str, str]] = None,
     startup_code: str = "",
+    account: str = "",
     ctx: Optional[Context] = None,
 ) -> types.CallToolResult:
     await _report_progress(ctx, 0.1, 1.0, f"正在向 Google Colab 申请 {accelerator} 服务器…")
@@ -613,15 +845,18 @@ async def create_colab_runtime(
             env=env,
             startup_code=startup_code,
             probe_specs=True,
+            account=account,
         )
     except Exception as exc:
         return _error_result(str(exc))
 
     mark_endpoint_active(s.endpoint)
+    _invalidate_accounts_cache()
     await _report_progress(ctx, 1.0, 1.0, f"实例 {s.name} 已就绪")
     hw_label = hardware_label(s.accelerator)
     shape_label = shape_display_label(s.machine_shape)
-    sp = engine.get_cached_specs(s.endpoint) or {}
+    resolved_aid = resolve_account_id(load_settings(), account, strict=False)
+    sp = engine.get_cached_specs(s.endpoint, account_id=resolved_aid) or {}
     detail_parts = []
     if sp.get("gpu_name") and sp.get("gpu_vram_total_gb") is not None:
         detail_parts.append(f"{sp['gpu_name']} {sp['gpu_vram_total_gb']}GB VRAM")
@@ -633,7 +868,9 @@ async def create_colab_runtime(
         else ("（内核已就绪）" if s.kernel_id else "")
     )
     notice = f"已新建并启动 {hw_label} ({shape_label}) 服务器：{s.name} ({s.endpoint}){detail_note}"
-    return _tool_result(await asyncio.to_thread(_collect_snapshot, notice))
+    return _tool_result(
+        await asyncio.to_thread(_collect_snapshot, notice, False, False, account)
+    )
 
 
 @mcp.tool(
@@ -644,11 +881,14 @@ async def create_colab_runtime(
 )
 async def inspect_colab_runtime(
     session: str = "",
+    account: str = "",
     ctx: Optional[Context] = None,
 ) -> types.CallToolResult:
     await _report_progress(ctx, 0.2, 1.0, "正在探测云端实例实时硬件参数…")
     try:
-        res = await asyncio.to_thread(engine.probe_runtime_specs, session=session)
+        res = await asyncio.to_thread(
+            engine.probe_runtime_specs, session=session, account=account
+        )
         sp = res["specs"]
         parts = [f"{res['session']} ({res['hardware']})"]
         if sp.get("gpu_name") and sp.get("gpu_vram_total_gb") is not None:
@@ -662,7 +902,9 @@ async def inspect_colab_runtime(
         if sp.get("disk_total_gb") is not None:
             parts.append(f"Disk {sp.get('disk_used_gb', 0)}/{sp['disk_total_gb']} GB")
         notice = "已刷新实时硬件参数：" + " · ".join(parts)
-        snapshot = await asyncio.to_thread(_collect_snapshot, notice)
+        snapshot = await asyncio.to_thread(
+            _collect_snapshot, notice, False, False, account
+        )
         await _report_progress(ctx, 1.0, 1.0, "硬件探测完成")
         return types.CallToolResult(
             content=[types.TextContent(type="text", text=format_summary(snapshot))],
@@ -678,12 +920,21 @@ async def inspect_colab_runtime(
     description="Stop and release an active Google Colab cloud runtime by its endpoint ID (e.g. m-s-...) or local session name (e.g. train_l4).",
     meta=MODEL_AND_APP_META,
 )
-async def stop_colab_runtime(endpoint_or_name: str) -> types.CallToolResult:
+async def stop_colab_runtime(
+    endpoint_or_name: str, account: str = ""
+) -> types.CallToolResult:
     try:
-        label = await asyncio.to_thread(engine.stop_runtime, endpoint_or_name)
+        label = await asyncio.to_thread(
+            engine.stop_runtime, endpoint_or_name, account=account
+        )
+        _invalidate_accounts_cache()
         return _tool_result(
             await asyncio.to_thread(
-                _collect_snapshot, f"已停止并释放云端服务器 {label}"
+                _collect_snapshot,
+                f"已停止并释放云端服务器 {label}",
+                False,
+                False,
+                account,
             )
         )
     except Exception as exc:
@@ -697,13 +948,21 @@ async def stop_colab_runtime(endpoint_or_name: str) -> types.CallToolResult:
     description="Restart the remote Python Jupyter kernel on an active Google Colab VM (clears variables and GPU VRAM) without stopping or releasing the VM.",
     meta=MODEL_AND_APP_META,
 )
-async def restart_colab_kernel(session: str = "") -> types.CallToolResult:
+async def restart_colab_kernel(
+    session: str = "", account: str = ""
+) -> types.CallToolResult:
     try:
-        s = await asyncio.to_thread(engine.restart_kernel, session=session)
+        s = await asyncio.to_thread(
+            engine.restart_kernel, session=session, account=account
+        )
         mark_endpoint_active(s.endpoint)
         return _tool_result(
             await asyncio.to_thread(
-                _collect_snapshot, f"已重启云端内核：{s.name} ({s.endpoint})"
+                _collect_snapshot,
+                f"已重启云端内核：{s.name} ({s.endpoint})",
+                False,
+                False,
+                account,
             )
         )
     except Exception as exc:
@@ -732,6 +991,7 @@ async def run_colab_code(
     timeout: float = 180.0,
     save_images_dir: str = "",
     env: Optional[dict[str, str]] = None,
+    account: str = "",
     ctx: Optional[Context] = None,
 ) -> types.CallToolResult:
     await _report_progress(ctx, 0.1, 1.0, "正在 Colab 云端执行 Python 代码…")
@@ -749,6 +1009,7 @@ async def run_colab_code(
             save_images_dir=save_images_dir,
             env=env,
             include_image_preview=False,
+            account=account,
         )
         await _report_progress(ctx, 1.0, 1.0, "Python 代码执行完成")
         return types.CallToolResult(
@@ -778,6 +1039,7 @@ async def run_colab_shell(
     auto_stop: bool = False,
     timeout: float = 180.0,
     cwd: str = "",
+    account: str = "",
     ctx: Optional[Context] = None,
 ) -> types.CallToolResult:
     await _report_progress(ctx, 0.1, 1.0, "正在 Colab 云端执行 Shell 命令…")
@@ -792,6 +1054,7 @@ async def run_colab_shell(
             auto_stop=auto_stop,
             timeout=timeout,
             cwd=cwd,
+            account=account,
         )
         await _report_progress(ctx, 1.0, 1.0, "Shell 命令执行完成")
         return types.CallToolResult(
@@ -826,6 +1089,7 @@ async def run_colab_notebook(
     stop_on_error: bool = True,
     timeout: float = 300.0,
     save_images_dir: str = "",
+    account: str = "",
     ctx: Optional[Context] = None,
 ) -> types.CallToolResult:
     await _report_progress(ctx, 0.1, 1.0, f"正在 Colab 云端执行 Notebook：{Path(notebook_path).name}…")
@@ -844,6 +1108,7 @@ async def run_colab_notebook(
             stop_on_error=stop_on_error,
             timeout=timeout,
             save_images_dir=save_images_dir,
+            account=account,
         )
         await _report_progress(ctx, 1.0, 1.0, "Notebook 执行完成")
         return types.CallToolResult(
@@ -869,6 +1134,7 @@ async def install_colab_packages(
     high_mem: bool = False,
     auto_create: bool = True,
     timeout: float = 300.0,
+    account: str = "",
     ctx: Optional[Context] = None,
 ) -> types.CallToolResult:
     await _report_progress(ctx, 0.1, 1.0, "正在 Colab 云端安装 Python 依赖…")
@@ -882,6 +1148,7 @@ async def install_colab_packages(
             high_mem=high_mem,
             auto_create=auto_create,
             timeout=timeout,
+            account=account,
         )
         await _report_progress(ctx, 1.0, 1.0, "依赖安装完成")
         return types.CallToolResult(
@@ -899,9 +1166,13 @@ async def install_colab_packages(
     description="List files and directories on an active Google Colab VM (defaults to /content).",
     meta=MODEL_AND_APP_META,
 )
-async def colab_list_files(path: str = "/content", session: str = "") -> types.CallToolResult:
+async def colab_list_files(
+    path: str = "/content", session: str = "", account: str = ""
+) -> types.CallToolResult:
     try:
-        res = await asyncio.to_thread(engine.list_files, path=path, session=session)
+        res = await asyncio.to_thread(
+            engine.list_files, path=path, session=session, account=account
+        )
         lines = [f"Colab Files [{res['session']}] {res['path']}:"]
         entries = res["entries"]
         if not entries:
@@ -932,6 +1203,7 @@ async def colab_upload_file(
     accelerator: str = "",
     high_mem: bool = False,
     auto_create: bool = True,
+    account: str = "",
 ) -> types.CallToolResult:
     try:
         res = await asyncio.to_thread(
@@ -942,6 +1214,7 @@ async def colab_upload_file(
             accelerator=accelerator,
             high_mem=high_mem,
             auto_create=auto_create,
+            account=account,
         )
         detail = (
             f"{res['file_count']} files"
@@ -970,6 +1243,7 @@ async def colab_download_file(
     remote_path: str,
     local_path: str = "",
     session: str = "",
+    account: str = "",
 ) -> types.CallToolResult:
     try:
         res = await asyncio.to_thread(
@@ -977,6 +1251,7 @@ async def colab_download_file(
             remote_path=remote_path,
             local_path=local_path,
             session=session,
+            account=account,
         )
         msg = (
             f"Downloaded {res['kind']} '{res['remote_path']}' -> '{res['local_path']}' "
@@ -996,10 +1271,12 @@ async def colab_download_file(
     description="Delete a file on an active Google Colab VM.",
     meta=MODEL_AND_APP_META,
 )
-async def colab_delete_file(remote_path: str, session: str = "") -> types.CallToolResult:
+async def colab_delete_file(
+    remote_path: str, session: str = "", account: str = ""
+) -> types.CallToolResult:
     try:
         res = await asyncio.to_thread(
-            engine.delete_file, remote_path=remote_path, session=session
+            engine.delete_file, remote_path=remote_path, session=session, account=account
         )
         return types.CallToolResult(
             content=[
@@ -1020,9 +1297,13 @@ async def colab_delete_file(remote_path: str, session: str = "") -> types.CallTo
     description="Get a browser URL that attaches Google Colab's web UI directly to an existing running VM (without allocating a second VM).",
     meta=MODEL_AND_APP_META,
 )
-async def get_colab_web_url(session: str = "") -> types.CallToolResult:
+async def get_colab_web_url(
+    session: str = "", account: str = ""
+) -> types.CallToolResult:
     try:
-        res = await asyncio.to_thread(engine.get_web_url, session=session)
+        res = await asyncio.to_thread(
+            engine.get_web_url, session=session, account=account
+        )
         return types.CallToolResult(
             content=[
                 types.TextContent(
@@ -1039,12 +1320,13 @@ async def get_colab_web_url(session: str = "") -> types.CallToolResult:
 @mcp.tool(
     name="set_billing_day",
     title="Set Monthly Renewal Day & Grant",
-    description="Save the user's monthly Colab compute-unit grant/renewal day of the month (1-31, or 0 to clear) and optional monthly grant amount (e.g. 100 for Pro, 200 for AI Pro, 500 for Pro+) so the monitor computes renewal countdown and 90-day FIFO expiring units.",
+    description="Save the user's monthly Colab compute-unit grant/renewal day of the month (1-31, or 0 to clear) and optional monthly grant amount (e.g. 100 for Pro, 200 for AI Pro, 500 for Pro+) for the active (or specified) account so the monitor computes renewal countdown and 90-day FIFO expiring units.",
     meta=MODEL_AND_APP_META,
 )
 async def set_billing_day(
     day_of_month: int,
     monthly_grant_units: int = 0,
+    account: str = "",
 ) -> types.CallToolResult:
     try:
         day = int(day_of_month)
@@ -1060,38 +1342,51 @@ async def set_billing_day(
         return _error_result(f"每月发放额度必须在 1 到 {MAX_MONTHLY_GRANT_UNITS} CU 之间")
 
     def _mutate(settings: dict[str, Any]) -> int:
+        aid = (
+            resolve_account_id(settings, account, strict=True)
+            if (account or "").strip()
+            else get_active_account_id(settings)
+        )
+        bucket = get_mutable_account_bucket(settings, aid)
         if mg_val > 0:
-            settings["monthly_grant_units"] = mg_val
+            bucket["monthly_grant_units"] = mg_val
         if day == 0:
-            settings.pop("billing_day", None)
-            settings.pop("billing_day_source", None)
+            bucket.pop("billing_day", None)
+            bucket.pop("billing_day_source", None)
         else:
-            settings["billing_day"] = day
-            settings["billing_day_source"] = "manual"
-        return int(settings.get("monthly_grant_units") or 200)
+            bucket["billing_day"] = day
+            bucket["billing_day_source"] = "manual"
+        return int(bucket.get("monthly_grant_units") or 200)
 
-    _, grant = await asyncio.to_thread(update_settings, _mutate)
+    try:
+        _, grant = await asyncio.to_thread(update_settings, _mutate)
+    except ValueError as exc:
+        return _error_result(str(exc))
     if day == 0:
         notice = "已清除每月发放日设置（下次到账将自动检测）"
     else:
         notice = f"已设置每月 {day} 日发放 (+{grant} CU/月，90 天有效)"
-    return _tool_result(await asyncio.to_thread(_collect_snapshot, notice))
+    return _tool_result(
+        await asyncio.to_thread(_collect_snapshot, notice, False, False, account)
+    )
 
 
 @mcp.tool(
     name="app_colab_auth",
-    title="Manage Google Colab OAuth",
-    description="App-only tool for Google Colab OAuth flow: action='begin' generates auth URL, action='complete' exchanges code, action='sign_out' removes stored credentials.",
+    title="Manage Google Colab Accounts & OAuth",
+    description="App-only tool for multi-account Google Colab management: action='begin' generates OAuth URL, action='complete' exchanges code and activates the account, action='switch' switches active account, action='rename' updates an account's display label, action='sign_out' removes an account.",
     meta=APP_ONLY_META,
 )
 async def app_colab_auth(
-    action: Literal["begin", "complete", "sign_out"],
+    action: Literal["begin", "complete", "switch", "rename", "sign_out"],
     code: str = "",
+    account: str = "",
+    label: str = "",
 ) -> types.CallToolResult:
     act = (action or "").strip().lower()
     if act == "begin":
         try:
-            auth_url = await asyncio.to_thread(begin_oauth_flow)
+            auth_url = await asyncio.to_thread(begin_oauth_flow, label=label)
             payload = {"ok": True, "auth_url": auth_url}
             return types.CallToolResult(
                 content=[types.TextContent(type="text", text=f"Auth URL generated: {auth_url}")],
@@ -1101,9 +1396,16 @@ async def app_colab_auth(
             return _error_result(f"启动授权失败：{exc}")
     if act == "complete":
         try:
-            await asyncio.to_thread(complete_oauth_flow, code)
+            info = await asyncio.to_thread(complete_oauth_flow, code, label=label)
+            _invalidate_accounts_cache()
+            disp = f"{info['label']} ({info['email']})" if info.get("label") else info["email"]
             snapshot = await asyncio.to_thread(
-                _collect_snapshot, "Google Colab 授权成功，直连模式已就绪"
+                _collect_snapshot,
+                f"已连接账号 {disp}，直连模式已就绪",
+                False,
+                False,
+                "",
+                True,
             )
             return _tool_result(snapshot)
         except (ValueError, RuntimeError) as exc:
@@ -1111,11 +1413,42 @@ async def app_colab_auth(
         except Exception as exc:
             logger.warning("OAuth token exchange failed: %s", exc)
             return _error_result(f"授权码验证失败：{exc}")
+    if act == "switch":
+        try:
+            info = await asyncio.to_thread(switch_account, account)
+            _invalidate_accounts_cache()
+            disp = f"{info['label']} ({info['email']})" if info.get("label") else info["email"]
+            snapshot = await asyncio.to_thread(
+                _collect_snapshot, f"已切换至账号 {disp}", False, False, "", True
+            )
+            return _tool_result(snapshot)
+        except (ValueError, RuntimeError) as exc:
+            return _error_result(str(exc))
+    if act == "rename":
+        try:
+            info = await asyncio.to_thread(rename_account, account, label)
+            disp = info["label"] or info["email"]
+            snapshot = await asyncio.to_thread(
+                _collect_snapshot, f"已更新账号备注为「{disp}」"
+            )
+            return _tool_result(snapshot)
+        except (ValueError, RuntimeError) as exc:
+            return _error_result(str(exc))
     if act == "sign_out":
-        await asyncio.to_thread(sign_out)
-        return _tool_result(
-            await asyncio.to_thread(_collect_snapshot, "已退出 Google Colab 授权")
-        )
+        try:
+            removed_id, next_active = await asyncio.to_thread(sign_out, account)
+            _invalidate_accounts_cache()
+            if removed_id and next_active:
+                notice = f"已移除账号 {removed_id}，当前已切换至 {next_active}"
+            elif removed_id:
+                notice = f"已退出账号 {removed_id} 的 Google Colab 授权"
+            else:
+                notice = "已退出 Google Colab 授权"
+            return _tool_result(
+                await asyncio.to_thread(_collect_snapshot, notice, False, False, "", True)
+            )
+        except (ValueError, RuntimeError) as exc:
+            return _error_result(str(exc))
     return _error_result(f"不支持的授权操作：{action}")
 
 
@@ -1125,9 +1458,13 @@ async def app_colab_auth(
     description="Send a KeyboardInterrupt (SIGINT) to interrupt currently running code on an active Google Colab kernel without destroying variables or stopping the VM.",
     meta=MODEL_AND_APP_META,
 )
-async def interrupt_colab_kernel(session: str = "") -> types.CallToolResult:
+async def interrupt_colab_kernel(
+    session: str = "", account: str = ""
+) -> types.CallToolResult:
     try:
-        res = await asyncio.to_thread(engine.interrupt_kernel, session=session)
+        res = await asyncio.to_thread(
+            engine.interrupt_kernel, session=session, account=account
+        )
         return types.CallToolResult(
             content=[
                 types.TextContent(
@@ -1159,6 +1496,7 @@ async def app_console_job(
     act = (action or "").strip().lower()
     if act == "start":
         try:
+            active_aid = get_active_account_id(load_settings()) or ""
             view = await asyncio.to_thread(
                 job_manager.start_job,
                 code=code,
@@ -1166,6 +1504,7 @@ async def app_console_job(
                 accelerator=accelerator,
                 high_mem=high_mem,
                 auto_create=auto_create,
+                account=active_aid,
             )
             return types.CallToolResult(
                 content=[types.TextContent(type="text", text=f"Started job {view['job_id']}")],

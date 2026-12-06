@@ -1,7 +1,10 @@
 import { ICONS } from "../constants.js";
 import { escapeHtml, state } from "../store.js";
+import type { Snapshot } from "../types.js";
 
-export function renderOnboarding(): string {
+export function renderOnboarding(snap?: Snapshot | null): string {
+  const cloudErr = snap?.cloud?.error || null;
+  const hasOtherAccounts = (snap?.accounts?.count ?? 0) > 1;
   return `
     <section class="card onboarding-card">
       <div class="onboarding-hero">
@@ -58,9 +61,10 @@ export function renderOnboarding(): string {
         `
             : ""
         }
+        ${cloudErr ? `<div class="inline-error">${escapeHtml(cloudErr)}${hasOtherAccounts ? "（可在右上角账号切换器切到其他正常账号）" : ""}</div>` : ""}
         ${state.authError ? `<div class="inline-error">${escapeHtml(state.authError)}</div>` : ""}
       </div>
-      <div class="tiny-label">凭证通过系统凭据管理器安全存储在本地，不会上传到第三方服务器。</div>
+      <div class="tiny-label">在 Google 权限确认页请勾选<strong>「全选」</strong>。凭证通过系统凭据管理器安全存储在本地，不会上传到第三方服务器。</div>
     </section>
   `;
 }

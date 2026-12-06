@@ -17,12 +17,17 @@ import {
   state,
 } from "./store.js";
 import type { ExecResult, Snapshot } from "./types.js";
+import {
+  renderAccountDrawer,
+  renderAccountTrigger,
+  renderOtherAccountsBurnBanner,
+} from "./views/accounts.js";
 import { renderConsoleTab } from "./views/console.js";
 import { renderOnboarding } from "./views/onboarding.js";
 import { renderOverviewTab } from "./views/overview.js";
 import { renderSettingsPanel, renderUpdatePopup } from "./views/settings.js";
 
-const app = new App({ name: "Colab Monitor", version: "0.6.0" }, {});
+const app = new App({ name: "Colab Monitor", version: "0.7.0" }, {});
 
 function showToast(msg: string, type: "info" | "error" | "success" = "info") {
   state.toastMessage = msg;
@@ -136,13 +141,13 @@ function applySnapshotFromResult(result: any, silent = false) {
     showToast(state.currentSnapshot.notice, "success");
     state.currentSnapshot.notice = null;
   }
-  if (state.currentSnapshot.cloud.authenticated) {
+  if (state.currentSnapshot.cloud.authenticated && !state.showAddAccountForm) {
     state.authUrl = null;
     state.authError = null;
   }
   syncConsoleTarget(state.currentSnapshot);
 
-  if (silent && (isUserTyping() || state.showSettings)) {
+  if (silent && (isUserTyping() || state.showSettings || state.showAccountDrawer)) {
     const sub = document.getElementById("sync-time-label");
     if (sub) sub.textContent = formatLocalTime(state.currentSnapshot.updated_at);
     return;
@@ -157,7 +162,7 @@ async function refreshNow(silent = false) {
   try {
     const res = await app.callServerTool({
       name: "get_colab_status",
-      arguments: {},
+      arguments: silent ? {} : { all_accounts: true },
     });
     if (res.isError) {
       if (!silent) showToast("刷新失败，请稍后重试", "error");
@@ -373,15 +378,35 @@ async function handleDismissUpdate(version: string) {
   }
 }
 
-async function handleBeginAuth() {
+function resetAccountTransientState() {
+  stopConsolePolling();
+  state.consoleRunning = false;
+  state.consoleJobId = null;
+  state.consoleJobStatus = "idle";
+  state.consoleInterrupting = false;
+  state.lastExecResult = null;
+  state.lastExecError = null;
+  state.consoleTarget = "auto:CPU";
+  state.filesEntries = [];
+  state.filesSession = null;
+  state.filesPath = "/content";
+  state.filesError = null;
+  state.confirmingStopEndpoint = null;
+  state.confirmingDeleteFile = null;
+  state.showCreateForm = false;
+  state.showBillingEditor = false;
+}
+
+async function handleBeginAuth(fromAddPanel = false) {
   if (state.authBusy) return;
   state.authBusy = true;
   state.authError = null;
+  const label = fromAddPanel ? state.addAccountLabelDraft.trim() : "";
   render();
   try {
     const res = await app.callServerTool({
       name: "app_colab_auth",
-      arguments: { action: "begin" },
+      arguments: { action: "begin", label },
     });
     const sc: any = res.structuredContent;
     if (res.isError || !sc?.ok || !sc?.auth_url) {
@@ -405,26 +430,35 @@ async function handleBeginAuth() {
   }
 }
 
-async function handleCompleteAuth() {
-  const input = document.getElementById("auth-code-input") as HTMLInputElement | null;
-  const code = (input?.value || "").trim();
+async function handleCompleteAuth(fromAddPanel = false) {
+  const inputId = fromAddPanel ? "add-auth-code-input" : "auth-code-input";
+  const input = document.getElementById(inputId) as HTMLInputElement | null;
+  const code = (input ? input.value : fromAddPanel ? state.addAccountCodeDraft : "").trim();
   if (!code) {
     state.authError = "请先粘贴浏览器中 Google 返回的授权码";
     render();
     return;
   }
+  const label = fromAddPanel ? state.addAccountLabelDraft.trim() : "";
   state.authBusy = true;
   state.authError = null;
   render();
   try {
     const res = await app.callServerTool({
       name: "app_colab_auth",
-      arguments: { action: "complete", code },
+      arguments: { action: "complete", code, label },
     });
     const sc: any = res.structuredContent;
     if (res.isError || sc?.ok === false) {
       state.authError = sc?.error || "授权码验证失败，请重新点击第一步生成链接";
     } else {
+      resetAccountTransientState();
+      state.authUrl = null;
+      state.authError = null;
+      state.addAccountLabelDraft = "";
+      state.addAccountCodeDraft = "";
+      state.showAddAccountForm = false;
+      state.showAccountDrawer = false;
       applySnapshotFromResult(res);
     }
   } catch (err: any) {
@@ -435,18 +469,79 @@ async function handleCompleteAuth() {
   }
 }
 
-async function handleSignOut() {
+async function handleSwitchAccount(accountId: string) {
+  if (!accountId || state.switchingAccountId) return;
+  state.switchingAccountId = accountId;
+  render();
   try {
     const res = await app.callServerTool({
       name: "app_colab_auth",
-      arguments: { action: "sign_out" },
+      arguments: { action: "switch", account: accountId },
     });
-    state.lastExecResult = null;
-    state.lastExecError = null;
-    state.activeTab = "overview";
-    applySnapshotFromResult(res);
+    const sc: any = res.structuredContent;
+    if (res.isError || sc?.ok === false) {
+      showToast(sc?.error || "切换账号失败", "error");
+    } else {
+      resetAccountTransientState();
+      state.showAccountDrawer = false;
+      state.showAddAccountForm = false;
+      state.renamingAccountId = null;
+      state.confirmingRemoveAccountId = null;
+      applySnapshotFromResult(res);
+    }
+  } catch (err: any) {
+    showToast(`切换账号失败: ${err?.message || err}`, "error");
+  } finally {
+    state.switchingAccountId = null;
+    render();
+  }
+}
+
+async function handleRenameAccount(accountId: string) {
+  const inp = document.getElementById("rename-account-input") as HTMLInputElement | null;
+  const label = (inp ? inp.value : state.renameAccountDraft).trim();
+  try {
+    const res = await app.callServerTool({
+      name: "app_colab_auth",
+      arguments: { action: "rename", account: accountId, label },
+    });
+    const sc: any = res.structuredContent;
+    if (res.isError || sc?.ok === false) {
+      showToast(sc?.error || "更新备注失败", "error");
+    } else {
+      state.renamingAccountId = null;
+      state.renameAccountDraft = "";
+      applySnapshotFromResult(res);
+    }
+  } catch (err: any) {
+    showToast(`更新备注失败: ${err?.message || err}`, "error");
+  } finally {
+    render();
+  }
+}
+
+async function handleSignOut(accountId = "") {
+  if (accountId) state.removingAccountId = accountId;
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: "app_colab_auth",
+      arguments: { action: "sign_out", account: accountId },
+    });
+    const sc: any = res.structuredContent;
+    if (res.isError || sc?.ok === false) {
+      showToast(sc?.error || "退出失败", "error");
+    } else {
+      resetAccountTransientState();
+      state.confirmingRemoveAccountId = null;
+      state.activeTab = "overview";
+      applySnapshotFromResult(res);
+    }
   } catch (err: any) {
     showToast(`退出失败: ${err?.message || err}`, "error");
+  } finally {
+    state.removingAccountId = null;
+    render();
   }
 }
 
@@ -995,7 +1090,7 @@ function render() {
     if (state.showSettings) {
       bodyHtml = renderSettingsPanel(snap);
     } else if (!auth) {
-      bodyHtml = renderOnboarding();
+      bodyHtml = renderOnboarding(snap);
     } else if (state.activeTab === "console") {
       bodyHtml = renderConsoleTab(snap);
     } else {
@@ -1017,6 +1112,7 @@ function render() {
           </div>
         </div>
         <div class="controls">
+          ${renderAccountTrigger(snap)}
           <button id="btn-refresh" class="btn btn-secondary btn-sm ${state.isRefreshing ? "is-spinning" : ""}" ${state.isRefreshing ? "disabled" : ""} title="立即刷新">
             ${ICONS.refresh}
           </button>
@@ -1027,7 +1123,11 @@ function render() {
         </div>
       </header>
 
+      ${renderAccountDrawer(snap)}
+
       ${tabsHtml}
+
+      ${renderOtherAccountsBurnBanner(snap)}
 
       ${
         snap?.update?.needs_restart
@@ -1057,6 +1157,110 @@ function render() {
 function bindEvents() {
   const root = document.getElementById("app");
   if (!root) return;
+
+  document.getElementById("btn-account-switcher")?.addEventListener("click", () => {
+    state.showAccountDrawer = !state.showAccountDrawer;
+    if (!state.showAccountDrawer) {
+      state.showAddAccountForm = false;
+      state.renamingAccountId = null;
+      state.confirmingRemoveAccountId = null;
+    }
+    render();
+  });
+  document.getElementById("btn-close-account-drawer")?.addEventListener("click", () => {
+    state.showAccountDrawer = false;
+    state.showAddAccountForm = false;
+    state.renamingAccountId = null;
+    state.confirmingRemoveAccountId = null;
+    render();
+  });
+  document.getElementById("btn-open-add-account")?.addEventListener("click", () => {
+    state.showAddAccountForm = true;
+    state.authUrl = null;
+    state.authError = null;
+    state.addAccountLabelDraft = "";
+    state.addAccountCodeDraft = "";
+    render();
+  });
+  document.getElementById("btn-cancel-add-account")?.addEventListener("click", () => {
+    state.showAddAccountForm = false;
+    state.authUrl = null;
+    state.authError = null;
+    state.addAccountCodeDraft = "";
+    render();
+  });
+  document.getElementById("add-account-label-input")?.addEventListener("input", (e) => {
+    state.addAccountLabelDraft = (e.target as HTMLInputElement).value;
+  });
+  document.getElementById("add-auth-code-input")?.addEventListener("input", (e) => {
+    state.addAccountCodeDraft = (e.target as HTMLInputElement).value;
+  });
+  document.getElementById("btn-add-begin-auth")?.addEventListener("click", () => {
+    void handleBeginAuth(true);
+  });
+  document.getElementById("btn-add-reopen-auth")?.addEventListener("click", () => {
+    if (state.authUrl) void app.openLink({ url: state.authUrl });
+  });
+  document.getElementById("btn-add-complete-auth")?.addEventListener("click", () => {
+    void handleCompleteAuth(true);
+  });
+  document.getElementById("add-auth-code-input")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") void handleCompleteAuth(true);
+  });
+  root.querySelectorAll<HTMLButtonElement>("[data-switch-account]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.switchAccount;
+      if (target) void handleSwitchAccount(target);
+    });
+  });
+  root.querySelectorAll<HTMLButtonElement>("[data-start-rename]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.startRename;
+      if (target) {
+        state.renamingAccountId = target;
+        state.renameAccountDraft = btn.dataset.currentLabel || "";
+        state.confirmingRemoveAccountId = null;
+        render();
+        document.getElementById("rename-account-input")?.focus();
+      }
+    });
+  });
+  document.getElementById("rename-account-input")?.addEventListener("input", (e) => {
+    state.renameAccountDraft = (e.target as HTMLInputElement).value;
+  });
+  document.getElementById("rename-account-input")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && state.renamingAccountId) {
+      void handleRenameAccount(state.renamingAccountId);
+    }
+  });
+  root.querySelectorAll<HTMLButtonElement>("[data-save-rename]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.saveRename;
+      if (target) void handleRenameAccount(target);
+    });
+  });
+  document.getElementById("btn-cancel-rename-account")?.addEventListener("click", () => {
+    state.renamingAccountId = null;
+    state.renameAccountDraft = "";
+    render();
+  });
+  root.querySelectorAll<HTMLButtonElement>("[data-ask-remove-account]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      state.confirmingRemoveAccountId = btn.dataset.askRemoveAccount || null;
+      state.renamingAccountId = null;
+      render();
+    });
+  });
+  document.getElementById("btn-cancel-remove-account")?.addEventListener("click", () => {
+    state.confirmingRemoveAccountId = null;
+    render();
+  });
+  root.querySelectorAll<HTMLButtonElement>("[data-confirm-remove-account]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.confirmRemoveAccount;
+      if (target) void handleSignOut(target);
+    });
+  });
 
   document.getElementById("btn-refresh")?.addEventListener("click", () => {
     void refreshNow(false);

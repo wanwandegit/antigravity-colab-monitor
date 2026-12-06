@@ -50,7 +50,7 @@ def get_plugin_version(manifest_path: Optional[Path] = None) -> str:
                 return ver
     except (OSError, json.JSONDecodeError) as exc:
         logger.debug("Failed reading plugin manifest version: %s", exc)
-    return "0.6.0"
+    return "0.7.0"
 
 
 # Freeze the version active in memory when this MCP server process booted.
@@ -263,8 +263,8 @@ def send_os_update_notification(current_ver: str, latest_ver: str) -> bool:
             )
             return True
         if sys_name == "Darwin":
-            esc_title = title.replace('"', '\\"')
-            esc_body = body.replace('"', '\\"')
+            esc_title = title.replace("\\", "\\\\").replace('"', '\\"')
+            esc_body = body.replace("\\", "\\\\").replace('"', '\\"')
             subprocess.Popen(
                 [
                     "osascript",

@@ -11,7 +11,7 @@
 
 <p>
   <a href="https://github.com/wanwandegit/antigravity-colab-monitor/tags">
-    <img src="https://img.shields.io/badge/version-v0.6.0-f9ab00?style=flat-square" alt="Version" />
+    <img src="https://img.shields.io/badge/version-v0.7.0-f9ab00?style=flat-square" alt="Version" />
   </a>
   <a href="https://antigravity.google/">
     <img src="https://img.shields.io/badge/Antigravity-Plugin%20%2B%20MCP%20App-4285f4?style=flat-square&logo=google&logoColor=white" alt="Antigravity Plugin" />
@@ -52,6 +52,7 @@
 | 能力模块 | 痛点解决与体验亮点 |
 | :--- | :--- |
 | ⚡ **彻底脱离 VS Code** | 基于 [`google-colab-cli`](https://pypi.org/project/google-colab-cli/) 直连 Colab 后端、Jupyter Kernel WebSocket 与 Contents API，不依赖 VS Code 或额外桥接插件 |
+| 👥 **多账号切换与跨账号防忘关机** | 支持在系统凭据管理器中安全保存并一键切换多个 Google 账号（自定义备注、独立账单周期与会话隔离）；后台轻量探测其他账号算力消耗，非当前账号有实例运行时顶部高亮提醒并可一键切换关机 |
 | 🤖 **零手动按需建机** | 在对话或控制台执行代码时，无活跃实例自动申请并预热（CPU / T4 / L4 / A100 / G4 / TPU），已有实例自动复用，一次性任务支持 `auto_stop=True` 跑完即关机 |
 | 💰 **算力与 90 天过期透明** | 实时追踪计算单元余额与每小时消耗速率，按官方**自然月同号发放 + 每批 90 天 FIFO 滚动过期**规则在余额旁标出最近到期额度，支持自定义任意每月 CU 额度与三层动态机型计费 |
 | 📊 **真实显存与硬件探针** | 建机预热自动探测真实 GPU 型号、显存占用（GB / 利用率 / 温度）、系统内存、vCPU、`/content` 磁盘及 Python / CUDA / PyTorch 版本 |
@@ -113,16 +114,26 @@ flowchart LR
 > [!NOTE]
 > **环境要求**：已安装 [Antigravity](https://antigravity.google/)、[`uv`](https://docs.astral.sh/uv/getting-started/installation/)（跨平台自动管理 Python 3.12+ 依赖），以及拥有 Google Colab 访问权限的账号。仓库已预构建 `ui/dist/dashboard.html`，普通用户**无需安装 Node.js**。
 
-### 方式一：Git 克隆安装（推荐）
+### 方式一：发给 Antigravity 自动安装（推荐）
+
+把下面这段话直接复制发送给 Antigravity（或其他可执行本地命令的 Agent）：
+
+> 请帮我安装 Colab Monitor：https://github.com/wanwandegit/antigravity-colab-monitor 。先阅读 README 和 docs/INSTALL_AGENT.md，将插件安装到 Antigravity 插件目录的 `colab-monitor` 文件夹（Windows 为 `$HOME\.gemini\config\plugins\colab-monitor`，macOS/Linux 为 `~/.gemini/config/plugins/colab-monitor`）并检查/预热 `uv` Python 环境。保留其他插件、账户设置和聊天记录，不要强制退出当前客户端。安装后做一次离线冒烟校验并告诉我版本号；需要重启时最后提醒我。
+
+详细自动化步骤与卸载方式见 [Agent 自动安装指南](docs/INSTALL_AGENT.md)。
+
+### 方式二：Git 命令行安装
 
 **Windows (PowerShell)：**
 ```powershell
 git clone https://github.com/wanwandegit/antigravity-colab-monitor.git "$HOME\.gemini\config\plugins\colab-monitor"
+uv --directory "$HOME\.gemini\config\plugins\colab-monitor\server" sync
 ```
 
 **macOS / Linux：**
 ```bash
 git clone https://github.com/wanwandegit/antigravity-colab-monitor.git ~/.gemini/config/plugins/colab-monitor
+uv --directory ~/.gemini/config/plugins/colab-monitor/server sync
 ```
 
 > [!TIP]
@@ -131,14 +142,24 @@ git clone https://github.com/wanwandegit/antigravity-colab-monitor.git ~/.gemini
 > [!NOTE]
 > **目录命名建议**：推荐使用简短目录名 `colab-monitor`（切勿使用过长的自定义插件目录名，避免拼接后的 MCP 完整工具名触达 Antigravity 的 64 字符上限）。如使用仓库默认名 `antigravity-colab-monitor` 直接克隆，最新代码已缩短内部服务前缀，所有工具均在 64 字符以内。
 
-### 方式二：下载 Release 压缩包（无需 Git）
+### 方式三：下载 Release 压缩包（无需 Git）
 
 从仓库右侧 [**Releases**](https://github.com/wanwandegit/antigravity-colab-monitor/releases) 下载 `colab-monitor-vX.Y.Z.zip`，解压到 `~/.gemini/config/plugins/`，确保最终目录为 `~/.gemini/config/plugins/colab-monitor/plugin.json`。
 
-### 首次授权
+### 首次授权与多账号管理
 
 1. Antigravity 会自动发现插件，从左侧边栏或右侧辅助栏 `+` 菜单打开 **Colab Monitor**；
-2. 点击 **「1. 打开 Google 授权页」** 完成 Google OAuth 登录并粘贴授权码即可使用。
+2. 点击 **「1. 打开 Google 授权页」**，在 Google 权限确认页勾选 **「全选」** 后复制授权码粘贴完成登录；
+3. 需要添加多个 Google 账号（如个人号 / 工作号 / 学校号）时，点击顶部栏账号切换按钮 → **「+ 添加账号」** 即可独立授权与一键切换。
+
+<details>
+<summary><b>关于 Google OAuth 授权权限与本地隐私说明</b></summary>
+
+- 本插件复用 Google 官方 [`google-colab-cli`](https://pypi.org/project/google-colab-cli/) 的 OAuth 客户端与标准权限集（`openid`、`userinfo.email/profile`、`colaboratory`、`cloud-platform`、`drive.file`）。
+- 本插件仅调用 Google Colab 与账号邮箱接口，不会操作你的其他 GCP 项目，也不会遍历 Google Drive 私人文件。
+- 所有 OAuth Token 仅保存在你**本机的操作系统凭据管理器**（Windows 凭据管理器 / macOS Keychain / Linux Secret Service）中，请求直连 Google 官方接口，绝不经过或上传至任何第三方服务器；随时可在面板内一键移除或在 [Google 账号权限页](https://myaccount.google.com/permissions) 撤销。
+
+</details>
 
 ---
 
@@ -156,12 +177,12 @@ git clone https://github.com/wanwandegit/antigravity-colab-monitor.git ~/.gemini
 ## 🧰 内置 MCP 工具一览
 
 <details open>
-<summary><b>点击展开 / 收起全部 17 个 MCP 工具</b></summary>
+<summary><b>点击展开 / 收起全部 17 个面向 Agent 的 MCP 工具</b>（另含 4 个仅面板前端调用的内部 `app_*` 工具）</summary>
 
 | 分类 | 工具名称 | 功能说明 |
 | :--- | :--- | :--- |
 | **📊 监控与面板** | `open_colab_monitor` | 打开或刷新 Colab Monitor 交互式工作台面板 |
-| | `get_colab_status` | 查询计算单元余额、消耗速率、90 天过期推算、各机型费率与活跃实例（支持 `refresh_pricing=True` 强制刷新费率、`check_update=True` 检查新版本） |
+| | `get_colab_status` | 查询计算单元余额、消耗速率、90 天过期推算、各机型费率与活跃实例（支持 `refresh_pricing=True`、`check_update=True`、`account` 指定账号与 `all_accounts=True` 查全所有已连接账号） |
 | | `set_billing_day` | 设置自然月同号发放日（`1–31` 或 `0` 自动检测）与自定义每月 CU 发放额度 |
 | **🚀 直接执行** | `run_colab_code` | 在 Colab 上运行 Python / IPython 代码或本地 `.py` 脚本（支持 `auto_create` / `auto_stop`） |
 | | `run_colab_shell` | 在 Colab VM 上直接执行 Bash 命令并返回退出码与输出 |
@@ -222,9 +243,12 @@ uv --directory server run python server.py --data-dir /tmp/colab-monitor-dev
 
 - **Direct Execution & File Explorer**: Run inline Python/IPython, `.py` scripts, Bash commands, and `.ipynb` notebooks directly over Google Colab's Jupyter Kernel WebSocket, with persistent kernel state, configurable execution history, a built-in `/content` cloud file browser, file/folder sync, and optional one-shot `auto_stop=True`.
 - **Live Hardware, Alerts & Billing Workbench**: Track Compute Units balance, monthly same-day grants with custom CU amounts, 90-day FIFO soonest-expiring units, idle-runtime & low-balance alerts, hourly burn rate, auto/manual-refreshed per-model `CU/hr` pricing (with live self-calibration), real-time GPU VRAM / RAM / Disk telemetry, plus a Settings drawer and background GitHub update notifications.
+- **Multi-Account & Cross-Account Safety**: Manage and switch between multiple Google accounts stored securely in isolated OS keyring slots (with custom aliases, per-account renewal schedules, and isolated kernel sessions), plus background burn-rate alerts whenever a non-active account has a running VM.
 - **Zero-Build Install** (requires [`uv`](https://docs.astral.sh/uv/)):
   ```bash
+  # macOS / Linux (on Windows PowerShell, use "$HOME\.gemini\config\plugins\colab-monitor")
   git clone https://github.com/wanwandegit/antigravity-colab-monitor.git ~/.gemini/config/plugins/colab-monitor
+  uv --directory ~/.gemini/config/plugins/colab-monitor/server sync
   ```
 
 ---

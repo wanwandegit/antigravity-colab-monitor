@@ -35,6 +35,16 @@ export const state: AppState = {
   authBusy: false,
   authError: null,
 
+  showAccountDrawer: false,
+  showAddAccountForm: false,
+  addAccountLabelDraft: "",
+  addAccountCodeDraft: "",
+  switchingAccountId: null,
+  renamingAccountId: null,
+  renameAccountDraft: "",
+  confirmingRemoveAccountId: null,
+  removingAccountId: null,
+
   toastMessage: null,
   toastType: "info",
   toastTimer: null,

@@ -198,7 +198,7 @@ def test_interrupt_kernel_success_and_errors(tmp_path: Path, monkeypatch):
     engine, _ = _make_engine(tmp_path)
     sess = _fake_session(kernel_id="kern-99")
     monkeypatch.setattr(engine, "resolve_or_create_session", lambda **kw: (sess, False))
-    monkeypatch.setattr(engine, "_refresh_session_token_if_needed", lambda s: s)
+    monkeypatch.setattr(engine, "_refresh_session_token_if_needed", lambda s, **kw: s)
 
     called: dict = {}
 
@@ -300,7 +300,7 @@ def test_run_code_validation_and_auto_stop_on_failure(tmp_path: Path, monkeypatc
     sess = _fake_session(endpoint="m-s-stopme")
     stopped: list[str] = []
     monkeypatch.setattr(engine, "resolve_or_create_session", lambda **kw: (sess, True))
-    monkeypatch.setattr(engine, "stop_runtime", lambda ep: stopped.append(ep))
+    monkeypatch.setattr(engine, "stop_runtime", lambda ep, **kw: stopped.append(ep))
 
     def boom(*a, **kw):
         raise RuntimeError("kernel exploded")
@@ -360,7 +360,7 @@ def test_install_packages_validation(tmp_path: Path, monkeypatch):
 
     sess = _fake_session()
     monkeypatch.setattr(engine, "resolve_or_create_session", lambda **kw: (sess, False))
-    monkeypatch.setattr(engine, "_refresh_session_token_if_needed", lambda s: s)
+    monkeypatch.setattr(engine, "_refresh_session_token_if_needed", lambda s, **kw: s)
     with pytest.raises(FileNotFoundError, match="依赖文件不存在"):
         engine.install_packages(requirements_file=str(tmp_path / "nope.txt"))
 
@@ -374,7 +374,7 @@ def test_list_files_sorts_directories_first(tmp_path: Path, monkeypatch):
     engine, _ = _make_engine(tmp_path)
     sess = _fake_session()
     monkeypatch.setattr(engine, "resolve_or_create_session", lambda **kw: (sess, False))
-    monkeypatch.setattr(engine, "_refresh_session_token_if_needed", lambda s: s)
+    monkeypatch.setattr(engine, "_refresh_session_token_if_needed", lambda s, **kw: s)
 
     fake_contents = MagicMock()
     fake_contents.list_dir.return_value = {
@@ -397,7 +397,7 @@ def test_upload_bytes_validation_and_put(tmp_path: Path, monkeypatch):
     engine, _ = _make_engine(tmp_path)
     sess = _fake_session()
     monkeypatch.setattr(engine, "resolve_or_create_session", lambda **kw: (sess, False))
-    monkeypatch.setattr(engine, "_refresh_session_token_if_needed", lambda s: s)
+    monkeypatch.setattr(engine, "_refresh_session_token_if_needed", lambda s, **kw: s)
 
     with pytest.raises(ValueError, match="无效的文件名"):
         engine.upload_bytes("..", b"abc")
@@ -424,7 +424,7 @@ def test_download_file_and_delete_file(tmp_path: Path, monkeypatch):
     engine, _ = _make_engine(tmp_path)
     sess = _fake_session()
     monkeypatch.setattr(engine, "resolve_or_create_session", lambda **kw: (sess, False))
-    monkeypatch.setattr(engine, "_refresh_session_token_if_needed", lambda s: s)
+    monkeypatch.setattr(engine, "_refresh_session_token_if_needed", lambda s, **kw: s)
 
     fake_contents = MagicMock()
     fake_contents.list_dir.return_value = {"type": "file", "name": "model.pt"}

@@ -37,6 +37,12 @@ from engine_utils import (
     parse_specs_outputs,
     resolve_hardware,
 )
+from settings import (
+    account_sessions_path,
+    get_account_settings,
+    get_mutable_account_bucket,
+    resolve_account_id,
+)
 
 logger = logging.getLogger("colab-monitor.engine.runtime")
 
@@ -45,11 +51,32 @@ class RuntimeManagerMixin:
     """Mixin managing Google Colab VM assignments, tokens, specs probing, and kernel control."""
 
     _get_credentials: Callable[[], tuple[Optional[Credentials], Optional[str]]]
+    _get_credentials_for_account: Optional[
+        Callable[[str], tuple[Optional[Credentials], Optional[str], Optional[str]]]
+    ]
     _load_settings: Callable[[], dict[str, Any]]
     _save_settings: Callable[[dict[str, Any]], None]
 
-    def _require_client(self) -> tuple[Client, AuthorizedSession]:
-        creds, err = self._get_credentials()
+    def _resolve_account_scope(self, account: str = "") -> Optional[str]:
+        settings = self._load_settings()
+        cleaned = (account or "").strip()
+        if cleaned:
+            return resolve_account_id(settings, cleaned, strict=True)
+        return resolve_account_id(settings, "", strict=False)
+
+    def _state_store(self, account_id: Optional[str] = None) -> StateStore:
+        if account_id:
+            return StateStore(str(account_sessions_path(account_id)))
+        return StateStore()
+
+    def _require_client(
+        self, account: str = ""
+    ) -> tuple[Client, AuthorizedSession]:
+        getter = getattr(self, "_get_credentials_for_account", None)
+        if getter is not None:
+            creds, err, _ = getter(account)
+        else:
+            creds, err = self._get_credentials()
         if creds is None:
             raise RuntimeError(
                 err or "尚未完成 Google Colab 授权，请先在 Colab Monitor 面板登录"
@@ -57,59 +84,75 @@ class RuntimeManagerMixin:
         session = AuthorizedSession(creds)
         return Client(Prod(), session), session
 
-    def _set_active_session_name(self, name: str) -> None:
+    def _set_active_session_name(
+        self, name: str, account_id: Optional[str] = None
+    ) -> None:
         try:
             settings = self._load_settings()
-            if settings.get("active_session") != name:
-                settings["active_session"] = name
+            bucket = get_mutable_account_bucket(settings, account_id)
+            if bucket.get("active_session") != name:
+                bucket["active_session"] = name
                 self._save_settings(settings)
         except Exception as exc:
             logger.debug("Failed saving active_session setting: %s", exc)
 
-    def _get_active_session_name(self) -> Optional[str]:
+    def _get_active_session_name(
+        self, account_id: Optional[str] = None
+    ) -> Optional[str]:
         try:
-            return self._load_settings().get("active_session")
+            bucket = get_account_settings(self._load_settings(), account_id)
+            return bucket.get("active_session")
         except Exception:
             return None
 
-    def get_cached_specs(self, endpoint: str) -> Optional[dict[str, Any]]:
+    def get_cached_specs(
+        self, endpoint: str, account_id: Optional[str] = None
+    ) -> Optional[dict[str, Any]]:
         try:
-            cache = self._load_settings().get("runtime_specs_cache") or {}
+            bucket = get_account_settings(self._load_settings(), account_id)
+            cache = bucket.get("runtime_specs_cache") or {}
             val = cache.get(endpoint)
             return val if isinstance(val, dict) else None
         except Exception:
             return None
 
-    def _save_cached_specs(self, endpoint: str, specs: dict[str, Any]) -> None:
+    def _save_cached_specs(
+        self, endpoint: str, specs: dict[str, Any], account_id: Optional[str] = None
+    ) -> None:
         try:
             settings = self._load_settings()
-            cache = dict(settings.get("runtime_specs_cache") or {})
+            bucket = get_mutable_account_bucket(settings, account_id)
+            cache = dict(bucket.get("runtime_specs_cache") or {})
             cache[endpoint] = specs
-            settings["runtime_specs_cache"] = cache
+            bucket["runtime_specs_cache"] = cache
             self._save_settings(settings)
         except Exception as exc:
             logger.debug("Failed saving runtime specs cache: %s", exc)
 
-    def prune_specs_cache(self, active_endpoints: set[str]) -> None:
+    def prune_specs_cache(
+        self, active_endpoints: set[str], account_id: Optional[str] = None
+    ) -> None:
         try:
             settings = self._load_settings()
-            cache = settings.get("runtime_specs_cache")
+            bucket = get_mutable_account_bucket(settings, account_id)
+            cache = bucket.get("runtime_specs_cache")
             if not isinstance(cache, dict) or not cache:
                 return
             pruned = {ep: val for ep, val in cache.items() if ep in active_endpoints}
             if len(pruned) != len(cache):
-                settings["runtime_specs_cache"] = pruned
+                bucket["runtime_specs_cache"] = pruned
                 self._save_settings(settings)
         except Exception as exc:
             logger.debug("Failed pruning runtime specs cache: %s", exc)
 
     def sync_sessions(
-        self, client: Optional[Client] = None
+        self, client: Optional[Client] = None, account: str = ""
     ) -> tuple[dict[str, SessionState], list[ListedAssignment]]:
         """Sync local StateStore with live cloud assignments and refresh proxy tokens."""
+        aid = self._resolve_account_scope(account)
         if client is None:
-            client, _ = self._require_client()
-        store = StateStore()
+            client, _ = self._require_client(account=account)
+        store = self._state_store(aid)
         assignments = client.list_assignments()
         by_endpoint = {a.endpoint: a for a in assignments}
         local_sessions = store.list()
@@ -139,12 +182,13 @@ class RuntimeManagerMixin:
         self,
         assignment: ListedAssignment,
         preferred_name: Optional[str] = None,
+        account_id: Optional[str] = None,
     ) -> SessionState:
         """Register an existing cloud assignment (e.g. from Colab Web) in local StateStore."""
         hw = hardware_label(assignment.accelerator.value).lower()
         short_id = assignment.endpoint.split("-")[-1][:5]
         name = (preferred_name or "").strip() or f"{hw}-{short_id}"
-        store = StateStore()
+        store = self._state_store(account_id)
         existing = store.get(name)
         if existing and existing.endpoint != assignment.endpoint:
             name = f"{name}-{uuid.uuid4().hex[:4]}"
@@ -174,10 +218,12 @@ class RuntimeManagerMixin:
         startup_code: str = "",
         probe_specs: bool = True,
         client: Optional[Client] = None,
+        account: str = "",
     ) -> SessionState:
         """Provision a new Colab runtime, optionally warm up kernel, run startup setup & probe hardware."""
+        aid = self._resolve_account_scope(account)
         if client is None:
-            client, _ = self._require_client()
+            client, _ = self._require_client(account=account)
 
         variant, accel, shape = resolve_hardware(accelerator, high_mem=high_mem)
         session_name = (
@@ -238,9 +284,9 @@ class RuntimeManagerMixin:
                 Shape.HIGH_RAM.name if shape == Shape.HIGH_RAM else Shape.STANDARD.name
             ),
         )
-        store = StateStore()
+        store = self._state_store(aid)
         store.add(s)
-        self._set_active_session_name(s.name)
+        self._set_active_session_name(s.name, account_id=aid)
 
         needs_bootstrap = bool(
             init_kernel
@@ -259,6 +305,7 @@ class RuntimeManagerMixin:
                     packages=clean_pkgs,
                     startup_code=clean_startup,
                     probe_specs=probe_specs,
+                    account_id=aid,
                 )
             except Exception as exc:
                 logger.warning(
@@ -278,6 +325,7 @@ class RuntimeManagerMixin:
         packages: Optional[list[str]] = None,
         startup_code: str = "",
         probe_specs: bool = True,
+        account_id: Optional[str] = None,
     ) -> Optional[dict[str, Any]]:
         """Start/attach kernel, apply startup config (cwd/env/packages/script), and probe hardware specs."""
         def on_started(kid: str) -> None:
@@ -335,23 +383,28 @@ class RuntimeManagerMixin:
                     raw_out = rt.execute_code(SPECS_PROBE_CODE, timeout=30.0)
                     specs = parse_specs_outputs(raw_out)
                     if specs:
-                        self._save_cached_specs(s.endpoint, specs)
+                        self._save_cached_specs(s.endpoint, specs, account_id=account_id)
             finally:
                 s.running = None
                 store.add(s)
                 rt.stop(shutdown_kernel=False)
             return specs
 
-    def probe_runtime_specs(self, session: str = "") -> dict[str, Any]:
+    def probe_runtime_specs(
+        self, session: str = "", account: str = ""
+    ) -> dict[str, Any]:
         """Probe live GPU VRAM, RAM, CPU cores, disk, Python/CUDA/PyTorch versions on an active VM."""
-        s, _ = self.resolve_or_create_session(session=session, auto_create=False)
+        aid = self._resolve_account_scope(account)
+        s, _ = self.resolve_or_create_session(
+            session=session, auto_create=False, account=account
+        )
         raw_out = self._execute_on_session(  # type: ignore[attr-defined]
-            s, SPECS_PROBE_CODE, label="probe_specs", timeout=30.0
+            s, SPECS_PROBE_CODE, label="probe_specs", timeout=30.0, account=account
         )
         specs = parse_specs_outputs(raw_out)
         if not specs:
             raise RuntimeError("未能解析云端硬件探针输出，请稍后重试")
-        self._save_cached_specs(s.endpoint, specs)
+        self._save_cached_specs(s.endpoint, specs, account_id=aid)
         return {
             "ok": True,
             "session": s.name,
@@ -367,13 +420,15 @@ class RuntimeManagerMixin:
         accelerator: str = "",
         high_mem: bool = False,
         auto_create: bool = True,
+        account: str = "",
     ) -> tuple[SessionState, bool]:
         """Resolve an existing active Colab runtime, or auto-provision one.
 
         Returns `(session_state, was_created)`.
         """
-        client, _ = self._require_client()
-        synced, assignments = self.sync_sessions(client)
+        aid = self._resolve_account_scope(account)
+        client, _ = self._require_client(account=account)
+        synced, assignments = self.sync_sessions(client, account=account)
         by_endpoint = {a.endpoint: a for a in assignments}
         local_by_endpoint = {s.endpoint: s for s in synced.values()}
 
@@ -385,15 +440,15 @@ class RuntimeManagerMixin:
         if target:
             if target in synced:
                 s = synced[target]
-                self._set_active_session_name(s.name)
+                self._set_active_session_name(s.name, account_id=aid)
                 return s, False
             if target in local_by_endpoint:
                 s = local_by_endpoint[target]
-                self._set_active_session_name(s.name)
+                self._set_active_session_name(s.name, account_id=aid)
                 return s, False
             if target in by_endpoint:
-                s = self._adopt_assignment(by_endpoint[target])
-                self._set_active_session_name(s.name)
+                s = self._adopt_assignment(by_endpoint[target], account_id=aid)
+                self._set_active_session_name(s.name, account_id=aid)
                 return s, False
             if auto_create:
                 hw_to_create = req_hw or "CPU"
@@ -403,6 +458,7 @@ class RuntimeManagerMixin:
                     high_mem=high_mem,
                     init_kernel=False,
                     client=client,
+                    account=account,
                 )
                 return s, True
             raise RuntimeError(
@@ -415,7 +471,7 @@ class RuntimeManagerMixin:
                 return True
             return hardware_label(accel_val) == req_hw
 
-        active_name = self._get_active_session_name()
+        active_name = self._get_active_session_name(account_id=aid)
         if active_name and active_name in synced:
             cand = synced[active_name]
             if _matches_hw(cand.accelerator):
@@ -424,13 +480,13 @@ class RuntimeManagerMixin:
         matching_local = [s for s in synced.values() if _matches_hw(s.accelerator)]
         if matching_local:
             chosen = matching_local[0]
-            self._set_active_session_name(chosen.name)
+            self._set_active_session_name(chosen.name, account_id=aid)
             return chosen, False
 
         matching_cloud = [a for a in assignments if _matches_hw(a.accelerator.value)]
         if matching_cloud:
-            s = self._adopt_assignment(matching_cloud[0])
-            self._set_active_session_name(s.name)
+            s = self._adopt_assignment(matching_cloud[0], account_id=aid)
+            self._set_active_session_name(s.name, account_id=aid)
             return s, False
 
         if auto_create:
@@ -441,6 +497,7 @@ class RuntimeManagerMixin:
                 high_mem=high_mem,
                 init_kernel=False,
                 client=client,
+                account=account,
             )
             return s, True
 
@@ -452,7 +509,9 @@ class RuntimeManagerMixin:
             "当前没有运行中的 Colab 服务器（且 auto_create=False）。请先新建服务器或启用自动创建。"
         )
 
-    def _refresh_session_token_if_needed(self, s: SessionState) -> SessionState:
+    def _refresh_session_token_if_needed(
+        self, s: SessionState, account: str = ""
+    ) -> SessionState:
         needs_refresh = (
             not s.token
             or not s.url
@@ -461,26 +520,29 @@ class RuntimeManagerMixin:
         )
         if not needs_refresh:
             return s
-        client, _ = self._require_client()
+        aid = self._resolve_account_scope(account)
+        store = self._state_store(aid)
+        client, _ = self._require_client(account=account)
         assignments = client.list_assignments()
         by_endpoint = {a.endpoint: a for a in assignments}
         if s.endpoint not in by_endpoint:
-            StateStore().remove(s.name)
+            store.remove(s.name)
             raise RuntimeError(
                 f"Colab 服务器 {s.name} ({s.endpoint}) 已在云端释放或过期，请重新执行以自动新建。"
             )
         apply_proxy_info(s, by_endpoint[s.endpoint].runtime_proxy_info)
-        StateStore().add(s)
+        store.add(s)
         return s
 
-    def stop_runtime(self, endpoint_or_name: str) -> str:
+    def stop_runtime(self, endpoint_or_name: str, account: str = "") -> str:
         """Stop kernel, unassign VM, and clean up local StateStore. Returns human label."""
         target = (endpoint_or_name or "").strip()
         if not target:
             raise ValueError("请提供要停止的实例 endpoint 或会话名称")
 
-        client, _ = self._require_client()
-        store = StateStore()
+        aid = self._resolve_account_scope(account)
+        client, _ = self._require_client(account=account)
+        store = self._state_store(aid)
         local_sessions = {}
         try:
             local_sessions = store.list()
@@ -520,10 +582,11 @@ class RuntimeManagerMixin:
 
         try:
             settings = self._load_settings()
-            cache = settings.get("runtime_specs_cache")
+            bucket = get_mutable_account_bucket(settings, aid)
+            cache = bucket.get("runtime_specs_cache")
             if isinstance(cache, dict) and endpoint in cache:
                 del cache[endpoint]
-                settings["runtime_specs_cache"] = cache
+                bucket["runtime_specs_cache"] = cache
                 self._save_settings(settings)
         except Exception:
             pass
@@ -535,11 +598,16 @@ class RuntimeManagerMixin:
             else endpoint
         )
 
-    def restart_kernel(self, session: str = "") -> SessionState:
+    def restart_kernel(
+        self, session: str = "", account: str = ""
+    ) -> SessionState:
         """Restart the Jupyter kernel on an active Colab VM without releasing the VM."""
-        s, _ = self.resolve_or_create_session(session=session, auto_create=False)
-        s = self._refresh_session_token_if_needed(s)
-        store = StateStore()
+        aid = self._resolve_account_scope(account)
+        s, _ = self.resolve_or_create_session(
+            session=session, auto_create=False, account=account
+        )
+        s = self._refresh_session_token_if_needed(s, account=account)
+        store = self._state_store(aid)
 
         lock = get_endpoint_lock(s.endpoint)
         with lock:
@@ -572,12 +640,16 @@ class RuntimeManagerMixin:
                 rt.stop(shutdown_kernel=False)
         return s
 
-    def interrupt_kernel(self, session: str = "") -> dict[str, Any]:
+    def interrupt_kernel(
+        self, session: str = "", account: str = ""
+    ) -> dict[str, Any]:
         """Interrupt a running execution on the remote kernel via HTTP without acquiring the execution lock."""
-        s, _ = self.resolve_or_create_session(session=session, auto_create=False)
+        s, _ = self.resolve_or_create_session(
+            session=session, auto_create=False, account=account
+        )
         if not s.kernel_id:
             raise RuntimeError(f"实例 {s.name} 当前尚未启动远程内核，无需中断")
-        s = self._refresh_session_token_if_needed(s)
+        s = self._refresh_session_token_if_needed(s, account=account)
         interrupt_url = urljoin(
             s.url.rstrip("/") + "/", f"api/kernels/{s.kernel_id}/interrupt"
         )
@@ -602,9 +674,11 @@ class RuntimeManagerMixin:
             "hardware": hardware_label(s.accelerator),
         }
 
-    def get_web_url(self, session: str = "") -> dict[str, Any]:
+    def get_web_url(self, session: str = "", account: str = "") -> dict[str, Any]:
         """Build the direct Colab Web attach URL for an active runtime."""
-        s, _ = self.resolve_or_create_session(session=session, auto_create=False)
+        s, _ = self.resolve_or_create_session(
+            session=session, auto_create=False, account=account
+        )
         url = build_colab_web_url(s.endpoint)
         return {
             "ok": True,

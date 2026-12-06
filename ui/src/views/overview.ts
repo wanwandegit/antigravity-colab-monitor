@@ -705,7 +705,7 @@ export function renderOverviewTab(snap: Snapshot): string {
           <span class="avatar">${escapeHtml(avatarLetter)}</span>
           <div>
             <div class="card-title">算力配额概览</div>
-            <div class="tiny-label">${escapeHtml(email)}</div>
+            <div class="tiny-label">${escapeHtml(cloud.account_label ? `${cloud.account_label} · ${email}` : email)}</div>
           </div>
         </div>
         <span class="tiny-label">${state.pollIntervalSeconds > 0 ? `自动 ${state.pollIntervalSeconds}s` : "手动刷新"}</span>

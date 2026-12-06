@@ -10,7 +10,9 @@ def format_summary(snapshot: dict[str, Any]) -> str:
     lines: list[str] = ["Colab Monitor Status:"]
     if cloud["authenticated"]:
         email = cloud.get("email") or "已登录"
-        lines.append(f"- Google Account: {email}")
+        acct_label = (cloud.get("account_label") or "").strip()
+        acct_display = f"{acct_label} ({email})" if acct_label else email
+        lines.append(f"- Google Account: {acct_display}")
         usage = cloud.get("usage")
         if usage:
             est = (
@@ -89,6 +91,30 @@ def format_summary(snapshot: dict[str, Any]) -> str:
         lines.append(
             "- Google Account: Not signed in yet (open Colab Monitor panel to sign in with Google OAuth)."
         )
+
+    accounts_info = snapshot.get("accounts") or {}
+    items = accounts_info.get("items") or []
+    if len(items) > 1:
+        lines.append(f"- All Connected Accounts ({len(items)}):")
+        for acc in items:
+            tag = " [ACTIVE]" if acc.get("active") else ""
+            lbl = f"{acc['label']} ({acc['email']})" if acc.get("label") else str(acc.get("email") or acc.get("id"))
+            if acc.get("error"):
+                lines.append(f"  - {lbl}{tag}: error={acc['error']}")
+            else:
+                bal = acc.get("balance")
+                bal_str = f"{bal:.2f} CU" if isinstance(bal, (int, float)) else "unknown CU"
+                rate = acc.get("rate_hourly") or 0.0
+                cnt = acc.get("assignments_count") or 0
+                lines.append(
+                    f"  - {lbl}{tag}: {bal_str} | Rate: {rate:.2f}/hr | Active: {cnt}"
+                )
+        other_cnt = accounts_info.get("other_active_count") or 0
+        if other_cnt > 0:
+            other_rate = accounts_info.get("other_rate_hourly") or 0.0
+            lines.append(
+                f"- Other Accounts Warning: {other_cnt} active runtime(s) burning {other_rate:.2f} CU/hr on non-active account(s)!"
+            )
 
     if snapshot.get("notice"):
         lines.append(f"- Notice: {snapshot['notice']}")

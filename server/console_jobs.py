@@ -33,6 +33,7 @@ class ConsoleJob:
     job_id: str
     code: str
     started_at: float
+    account: str = ""
     status: str = "starting"  # starting | running | done | error | interrupted
     session: str = ""
     endpoint: str = ""
@@ -89,6 +90,7 @@ class ConsoleJobManager:
         high_mem: bool = False,
         auto_create: bool = True,
         timeout: float = 300.0,
+        account: str = "",
     ) -> dict[str, Any]:
         cleaned = (code or "").strip()
         if not cleaned:
@@ -99,6 +101,7 @@ class ConsoleJobManager:
             job_id=uuid.uuid4().hex[:12],
             code=cleaned,
             started_at=now,
+            account=account,
             session=session,
             hardware=(accelerator or "CPU").upper(),
         )
@@ -157,6 +160,7 @@ class ConsoleJobManager:
                     include_image_preview=True,
                     output_hook=_on_output,
                     on_session_ready=_on_session_ready,
+                    account=account,
                 )
                 with self._lock:
                     job.session = res.get("session") or job.session
@@ -240,10 +244,11 @@ class ConsoleJobManager:
                 }
             job.interrupt_requested = True
             target = job.endpoint or job.session
+            job_account = job.account
 
         if not target:
             raise RuntimeError("实例仍在初始化中，请稍候片刻再中断")
-        res = self._engine.interrupt_kernel(session=target)
+        res = self._engine.interrupt_kernel(session=target, account=job_account)
         return {
             **res,
             "job_id": job_id,

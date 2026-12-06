@@ -163,11 +163,43 @@ export interface UpdateInfo {
   error?: string | null;
 }
 
+export interface AccountSummaryItem {
+  id: string;
+  email: string;
+  label: string;
+  added_at?: string | null;
+  active: boolean;
+  authenticated: boolean;
+  balance: number | null;
+  rate_hourly: number;
+  assignments_count: number;
+  error?: string | null;
+}
+
+export interface BurningAccountRef {
+  id: string;
+  email: string;
+  label: string;
+  assignments_count: number;
+  rate_hourly: number;
+}
+
+export interface AccountsOverview {
+  active_id: string | null;
+  count: number;
+  items: AccountSummaryItem[];
+  other_active_count: number;
+  other_rate_hourly: number;
+  other_burning_accounts: BurningAccountRef[];
+}
+
 export interface Snapshot {
   updated_at: string;
   cloud: {
     authenticated: boolean;
     direct_mode?: boolean;
+    account_id?: string | null;
+    account_label?: string | null;
     email: string | null;
     error: string | null;
     usage: UsageInfo | null;
@@ -179,6 +211,7 @@ export interface Snapshot {
     pricing_meta?: PricingMeta;
     assignments: AssignmentItem[];
   };
+  accounts?: AccountsOverview;
   preferences?: PreferencesInfo;
   alerts?: AlertsInfo;
   console_history?: ConsoleHistoryEntry[];
@@ -235,6 +268,16 @@ export interface AppState {
   authUrl: string | null;
   authBusy: boolean;
   authError: string | null;
+
+  showAccountDrawer: boolean;
+  showAddAccountForm: boolean;
+  addAccountLabelDraft: string;
+  addAccountCodeDraft: string;
+  switchingAccountId: string | null;
+  renamingAccountId: string | null;
+  renameAccountDraft: string;
+  confirmingRemoveAccountId: string | null;
+  removingAccountId: string | null;
 
   toastMessage: string | null;
   toastType: "info" | "error" | "success";

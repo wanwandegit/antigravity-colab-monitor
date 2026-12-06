@@ -83,8 +83,14 @@ async def test_get_colab_status_refresh_pricing_and_check_update(
 ):
     calls: list[tuple] = []
 
-    def fake_collect(notice=None, force_pricing_refresh=False, force_update_check=False):
-        calls.append((notice, force_pricing_refresh, force_update_check))
+    def fake_collect(
+        notice=None,
+        force_pricing_refresh=False,
+        force_update_check=False,
+        account="",
+        force_all_accounts=False,
+    ):
+        calls.append((notice, force_pricing_refresh, force_update_check, account, force_all_accounts))
         return {
             "updated_at": "2026-04-01T00:00:00+00:00",
             "cloud": {
@@ -111,20 +117,20 @@ async def test_get_colab_status_refresh_pricing_and_check_update(
     plain = await server.get_colab_status()
     assert not plain.is_error
     assert plain.structured_content["notice"] is None
-    assert calls[-1] == (None, False, False)
+    assert calls[-1] == (None, False, False, "", False)
 
     refreshed = await server.get_colab_status(refresh_pricing=True)
     assert not refreshed.is_error
     assert "远端最新费率表" in refreshed.structured_content["notice"]
     assert "2 项实测费率" in refreshed.structured_content["notice"]
-    assert calls[-1] == (None, True, False)
+    assert calls[-1] == (None, True, False, "", False)
 
-    checked = await server.get_colab_status(check_update=True)
+    checked = await server.get_colab_status(check_update=True, all_accounts=True)
     assert not checked.is_error
     assert "发现新版本 v0.7.0" in checked.structured_content["notice"]
     assert checked.structured_content["update"]["dismissed"] is False
     assert "dismissed_update_version" not in settings_mod.load_settings()
-    assert calls[-1] == (None, False, True)
+    assert calls[-1] == (None, False, True, "", True)
 
 
 @pytest.mark.asyncio
@@ -201,7 +207,7 @@ async def test_dismiss_update_via_settings_and_billing_day(
     monkeypatch.setattr(
         server,
         "_collect_snapshot",
-        lambda notice=None, **kw: {
+        lambda notice=None, *a, **kw: {
             "updated_at": "2026-04-01T00:00:00+00:00",
             "cloud": {"authenticated": False},
             "notice": notice,
@@ -226,35 +232,62 @@ async def test_dismiss_update_via_settings_and_billing_day(
 
 @pytest.mark.asyncio
 async def test_app_colab_auth_actions(isolated_data_dir, monkeypatch):
-    monkeypatch.setattr(server, "begin_oauth_flow", lambda: "https://auth.example/oauth")
-    completed_codes: list[str] = []
     monkeypatch.setattr(
-        server, "complete_oauth_flow", lambda c: completed_codes.append(c)
+        server, "begin_oauth_flow", lambda label="": f"https://auth.example/oauth?l={label}"
     )
-    signed_out: list[bool] = []
-    monkeypatch.setattr(server, "sign_out", lambda: signed_out.append(True))
+    completed_calls: list[tuple[str, str]] = []
+
+    def fake_complete(code: str, label: str = ""):
+        completed_calls.append((code, label))
+        return {"id": "a@test.com", "email": "a@test.com", "label": label}
+
+    monkeypatch.setattr(server, "complete_oauth_flow", fake_complete)
+    monkeypatch.setattr(
+        server,
+        "switch_account",
+        lambda acc: {"id": acc, "email": acc, "label": "工作号"},
+    )
+    monkeypatch.setattr(
+        server,
+        "rename_account",
+        lambda acc, lbl: {"id": acc or "a@test.com", "email": "a@test.com", "label": lbl},
+    )
+    signed_out: list[str] = []
+    monkeypatch.setattr(
+        server,
+        "sign_out",
+        lambda acc="": (signed_out.append(acc) or (acc or "a@test.com"), None),
+    )
     monkeypatch.setattr(
         server,
         "_collect_snapshot",
-        lambda notice=None, **kw: {
+        lambda notice=None, *a, **kw: {
             "updated_at": "2026-04-01T00:00:00+00:00",
             "cloud": {"authenticated": True},
             "notice": notice,
         },
     )
 
-    res_begin = await server.app_colab_auth(action="begin")
+    res_begin = await server.app_colab_auth(action="begin", label="主号")
     assert not res_begin.is_error
-    assert res_begin.structured_content["auth_url"] == "https://auth.example/oauth"
+    assert res_begin.structured_content["auth_url"] == "https://auth.example/oauth?l=主号"
 
-    res_complete = await server.app_colab_auth(action="complete", code="code-123")
+    res_complete = await server.app_colab_auth(action="complete", code="code-123", label="主号")
     assert not res_complete.is_error
-    assert completed_codes == ["code-123"]
-    assert "授权成功" in res_complete.structured_content["notice"]
+    assert completed_calls == [("code-123", "主号")]
+    assert "已连接账号" in res_complete.structured_content["notice"]
 
-    res_signout = await server.app_colab_auth(action="sign_out")
+    res_switch = await server.app_colab_auth(action="switch", account="b@test.com")
+    assert not res_switch.is_error
+    assert "已切换至账号" in res_switch.structured_content["notice"]
+
+    res_rename = await server.app_colab_auth(action="rename", account="a@test.com", label="VIP")
+    assert not res_rename.is_error
+    assert "VIP" in res_rename.structured_content["notice"]
+
+    res_signout = await server.app_colab_auth(action="sign_out", account="a@test.com")
     assert not res_signout.is_error
-    assert signed_out == [True]
+    assert signed_out == ["a@test.com"]
     assert "已退出" in res_signout.structured_content["notice"]
 
     res_bad = await server.app_colab_auth(action="invalid")  # type: ignore[arg-type]

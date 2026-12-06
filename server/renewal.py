@@ -7,7 +7,7 @@ import logging
 from datetime import date, timedelta
 from typing import Any, Optional
 
-from settings import update_settings
+from settings import get_mutable_account_bucket, update_settings
 
 logger = logging.getLogger("colab-monitor.renewal")
 
@@ -185,24 +185,27 @@ def compute_expiring_info(
 
 
 def update_balance_tracking(
-    current_balance: float, today: Optional[date] = None
+    current_balance: float,
+    today: Optional[date] = None,
+    account_id: Optional[str] = None,
 ) -> tuple[dict[str, Any], Optional[str]]:
     """Atomically record balance changes and auto-detect monthly CU grants."""
     ref_today = today or date.today()
 
     def _mutate(settings: dict[str, Any]) -> Optional[str]:
-        prev_balance = settings.get("last_seen_balance")
+        bucket = get_mutable_account_bucket(settings, account_id)
+        prev_balance = bucket.get("last_seen_balance")
         grant_notice: Optional[str] = None
 
         if isinstance(prev_balance, (int, float)):
             delta = round(current_balance - float(prev_balance), 2)
             if delta >= GRANT_DETECT_THRESHOLD_CU:
-                settings["billing_day"] = ref_today.day
-                settings["billing_day_source"] = "auto"
-                settings["last_grant_detected_at"] = ref_today.isoformat()
-                settings["last_grant_delta"] = delta
+                bucket["billing_day"] = ref_today.day
+                bucket["billing_day_source"] = "auto"
+                bucket["last_grant_detected_at"] = ref_today.isoformat()
+                bucket["last_grant_delta"] = delta
 
-                batches = list(settings.get("grant_batches") or [])
+                batches = list(bucket.get("grant_batches") or [])
                 exp_date = ref_today + timedelta(days=CU_EXPIRY_DAYS)
                 batches.append(
                     {
@@ -220,7 +223,7 @@ def update_balance_tracking(
                             kept.append(item)
                     except (TypeError, ValueError):
                         continue
-                settings["grant_batches"] = kept
+                bucket["grant_batches"] = kept
 
                 grant_notice = (
                     f"检测到计算单元到账 (+{delta:.2f} CU)，已记录发放日为每月 {ref_today.day} 日"
@@ -229,7 +232,7 @@ def update_balance_tracking(
                 logger.info("Auto-detected compute unit grant: +%s CU on %s", delta, ref_today)
 
         if prev_balance is None or abs(current_balance - float(prev_balance)) >= 0.01:
-            settings["last_seen_balance"] = round(current_balance, 2)
+            bucket["last_seen_balance"] = round(current_balance, 2)
 
         return grant_notice
 

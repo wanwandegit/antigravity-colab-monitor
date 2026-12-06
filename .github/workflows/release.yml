@@ -42,21 +42,42 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           python3 - <<'PY' > /tmp/release_notes.md
-          import os, textwrap
+          import os, re, textwrap
+          from pathlib import Path
+
           tag = os.environ["GITHUB_REF_NAME"]
           zip_name = os.environ["ZIP_NAME"]
-          print(textwrap.dedent(f"""\
+
+          changelog_section = ""
+          changelog_path = Path("CHANGELOG.md")
+          if changelog_path.exists():
+              text = changelog_path.read_text(encoding="utf-8")
+              m = re.search(rf"(?ms)^##\s+{re.escape(tag)}\s*\n(.*?)(?=^##\s+|\Z)", text)
+              if m:
+                  changelog_section = m.group(1).strip()
+
+          header = textwrap.dedent(f"""\
           ## Colab Monitor {tag}
 
-          面向 **Antigravity** 的独立 Google Colab 插件与可视化工作台（免 VS Code、自动按需建机、实时显存与算力监控、90 天过期提醒、动态机型计费、内置直连控制台、轻量设置与更新提醒）。
+          面向 **Antigravity** 的独立 Google Colab 插件与可视化工作台（免 VS Code、多账号切换与跨账号防忘关机、自动按需建机、实时显存与算力监控、90 天过期提醒、动态机型计费、内置直连控制台）。
+          """)
 
+          install_guide = textwrap.dedent(f"""\
           ### 快速安装
-          - **方式一（推荐 Git，后续一键 `git pull` 升级）**：
+          - **方式一（推荐：直接发给 Antigravity 自动安装）**：
+            > 请读取 https://raw.githubusercontent.com/wanwandegit/antigravity-colab-monitor/main/docs/INSTALL_AGENT.md 并按照里面的步骤帮我安装 Colab Monitor 插件。
+          - **方式二（Git 克隆，方便后续 `git pull` 升级）**：
             ```bash
             git clone https://github.com/wanwandegit/antigravity-colab-monitor.git ~/.gemini/config/plugins/colab-monitor
             ```
-          - **方式二（无需 Git）**：下载下方附件 `{zip_name}`，解压到 `~/.gemini/config/plugins/`（确保路径为 `~/.gemini/config/plugins/colab-monitor/plugin.json`）。
-          """))
+          - **方式三（免 Git 离线包）**：下载下方附件 `{zip_name}`，解压到 `~/.gemini/config/plugins/`（确保路径为 `~/.gemini/config/plugins/colab-monitor/plugin.json`）。
+          """)
+
+          parts = [header.strip()]
+          if changelog_section:
+              parts.append(changelog_section)
+          parts.append(install_guide.strip())
+          print("\n\n".join(parts))
           PY
 
           if gh release view "${TAG}" >/dev/null 2>&1; then

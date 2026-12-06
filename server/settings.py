@@ -1,12 +1,14 @@
-"""Thread-safe atomic settings & cache persistence for Colab Monitor."""
+"""Thread-safe atomic settings, multi-account metadata & cache persistence for Colab Monitor."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
+import re
 import threading
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional, TypeVar
 from urllib.parse import urlparse
@@ -32,6 +34,19 @@ MIN_CONSOLE_HISTORY_LIMIT = 1
 MAX_CONSOLE_HISTORY_LIMIT = 50
 MIN_MONTHLY_GRANT_UNITS = 1
 MAX_MONTHLY_GRANT_UNITS = 100000
+MAX_ACCOUNT_LABEL_LEN = 32
+
+ACCOUNT_SCOPED_KEYS = (
+    "billing_day",
+    "billing_day_source",
+    "monthly_grant_units",
+    "grant_batches",
+    "last_seen_balance",
+    "last_grant_detected_at",
+    "last_grant_delta",
+    "active_session",
+    "runtime_specs_cache",
+)
 
 
 def set_data_dir(path: Path | str) -> Path:
@@ -57,6 +72,25 @@ def pricing_cache_path() -> Path:
 
 def update_cache_path() -> Path:
     return get_data_dir() / "update_cache.json"
+
+
+def normalize_account_id(raw: Optional[str]) -> str:
+    return (raw or "").strip().lower()
+
+
+def safe_account_dir_name(account_id: str) -> str:
+    norm = normalize_account_id(account_id) or "default"
+    slug = re.sub(r"[^a-zA-Z0-9._-]+", "_", norm).strip("._")[:40] or "account"
+    digest = hashlib.sha256(norm.encode("utf-8")).hexdigest()[:8]
+    return f"{slug}_{digest}"
+
+
+def account_sessions_path(account_id: Optional[str]) -> Path:
+    """Return isolated StateStore sessions.json path for a specific account."""
+    norm = normalize_account_id(account_id)
+    if not norm:
+        return Path.home() / ".config" / "colab-cli" / "sessions.json"
+    return get_data_dir() / "accounts" / safe_account_dir_name(norm) / "sessions.json"
 
 
 def atomic_write_json(path: Path, payload: Any) -> None:
@@ -110,6 +144,158 @@ def update_settings(mutator: Callable[[dict[str, Any]], T]) -> tuple[dict[str, A
         result = mutator(data)
         save_settings(data)
         return data, result
+
+
+def list_registered_accounts(settings: dict[str, Any]) -> list[dict[str, Any]]:
+    raw = settings.get("accounts")
+    if not isinstance(raw, dict):
+        return []
+    active_id = normalize_account_id(settings.get("active_account"))
+    items: list[dict[str, Any]] = []
+    for key, entry in raw.items():
+        if not isinstance(entry, dict):
+            continue
+        aid = normalize_account_id(entry.get("id") or key)
+        if not aid:
+            continue
+        items.append(
+            {
+                "id": aid,
+                "email": str(entry.get("email") or aid),
+                "label": str(entry.get("label") or "").strip(),
+                "added_at": entry.get("added_at"),
+                "active": aid == active_id,
+            }
+        )
+    items.sort(key=lambda x: (not x["active"], str(x.get("added_at") or ""), x["id"]))
+    return items
+
+
+def get_active_account_id(settings: dict[str, Any]) -> Optional[str]:
+    accounts = settings.get("accounts")
+    if not isinstance(accounts, dict) or not accounts:
+        return None
+    active = normalize_account_id(settings.get("active_account"))
+    if active and active in accounts:
+        return active
+    for key in accounts:
+        norm = normalize_account_id(key)
+        if norm:
+            return norm
+    return None
+
+
+def resolve_account_id(
+    settings: dict[str, Any], selector: str = "", strict: bool = False
+) -> Optional[str]:
+    """Resolve an account selector (id, email, label, or unique prefix) to its account_id."""
+    accounts = settings.get("accounts")
+    if not isinstance(accounts, dict) or not accounts:
+        if strict and (selector or "").strip():
+            raise ValueError(f"未找到账号 '{selector}'：当前尚未登录任何 Google Colab 账号")
+        return None
+
+    cleaned = (selector or "").strip()
+    if not cleaned:
+        return get_active_account_id(settings)
+
+    low = cleaned.lower()
+    if low in accounts:
+        return low
+
+    # Exact match by email or label (case-insensitive)
+    for key, entry in accounts.items():
+        if not isinstance(entry, dict):
+            continue
+        email = str(entry.get("email") or key).strip().lower()
+        label = str(entry.get("label") or "").strip().lower()
+        if low == email or (label and low == label):
+            return normalize_account_id(key)
+
+    # Unique prefix / substring match on email or label
+    matches: list[str] = []
+    for key, entry in accounts.items():
+        if not isinstance(entry, dict):
+            continue
+        email = str(entry.get("email") or key).strip().lower()
+        label = str(entry.get("label") or "").strip().lower()
+        if low in email or (label and low in label):
+            matches.append(normalize_account_id(key))
+
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1 and strict:
+        raise ValueError(f"账号匹配不唯一 '{selector}'，候选：{', '.join(matches)}")
+    if strict:
+        avail = [
+            f"{e.get('label')} ({e.get('email')})" if e.get("label") else str(e.get("email") or k)
+            for k, e in accounts.items()
+            if isinstance(e, dict)
+        ]
+        raise ValueError(f"未找到账号 '{selector}'，当前已登录账号：{', '.join(avail)}")
+    return None
+
+
+def ensure_account_entry(
+    settings: dict[str, Any],
+    account_id: str,
+    email: Optional[str] = None,
+    label: Optional[str] = None,
+) -> dict[str, Any]:
+    """Ensure `settings['accounts'][account_id]` exists, migrating legacy top-level fields on first account."""
+    aid = normalize_account_id(account_id)
+    if not aid:
+        raise ValueError("account_id 不能为空")
+    accounts = settings.get("accounts")
+    if not isinstance(accounts, dict):
+        accounts = {}
+        settings["accounts"] = accounts
+
+    is_first_account = len(accounts) == 0
+    existing = accounts.get(aid)
+    if not isinstance(existing, dict):
+        existing = {
+            "id": aid,
+            "email": (email or aid).strip(),
+            "label": "",
+            "added_at": datetime.now(timezone.utc).isoformat(),
+        }
+        if is_first_account:
+            for k in ACCOUNT_SCOPED_KEYS:
+                if k in settings:
+                    existing[k] = settings[k]
+        accounts[aid] = existing
+    else:
+        existing["id"] = aid
+        if email:
+            existing["email"] = email.strip()
+
+    if label is not None:
+        cleaned_label = label.strip()[:MAX_ACCOUNT_LABEL_LEN]
+        existing["label"] = cleaned_label
+
+    return existing
+
+
+def get_account_settings(
+    settings: dict[str, Any], account_id: Optional[str] = None
+) -> dict[str, Any]:
+    """Return a dict containing account-scoped fields for reading (with legacy top-level fallback)."""
+    aid = normalize_account_id(account_id) or get_active_account_id(settings)
+    accounts = settings.get("accounts")
+    if aid and isinstance(accounts, dict) and isinstance(accounts.get(aid), dict):
+        return accounts[aid]
+    return settings
+
+
+def get_mutable_account_bucket(
+    settings: dict[str, Any], account_id: Optional[str] = None
+) -> dict[str, Any]:
+    """Return the mutable dict for writing account-scoped fields (creates bucket if accounts exist)."""
+    aid = normalize_account_id(account_id) or get_active_account_id(settings)
+    if aid:
+        return ensure_account_entry(settings, aid)
+    return settings
 
 
 def parse_iso_timestamp(ts: Optional[str]) -> Optional[datetime]:
@@ -211,6 +397,8 @@ def append_console_history(entry: dict[str, Any]) -> list[dict[str, Any]]:
         "elapsed_seconds": entry.get("elapsed_seconds"),
         "output_preview": str(entry.get("output_preview") or "")[:300],
     }
+    if entry.get("account"):
+        sanitized["account"] = str(entry["account"])
 
     def _mutate(settings: dict[str, Any]) -> list[dict[str, Any]]:
         limit = collect_preferences(settings)["console_history_limit"]

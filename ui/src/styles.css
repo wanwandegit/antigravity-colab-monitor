@@ -1808,3 +1808,142 @@ html, body {
   color: var(--text-primary);
   word-break: break-all;
 }
+
+/* Multi-account switcher & drawer */
+.account-pill {
+  max-width: 195px;
+  padding: 4px 8px;
+  gap: 5px;
+  position: relative;
+}
+
+.account-pill-open {
+  border-color: var(--accent-strong);
+  background: var(--accent-soft);
+}
+
+.account-pill-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 112px;
+}
+
+.account-count-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--bg-primary);
+  border: 1px solid var(--border-primary);
+  color: var(--text-secondary);
+}
+
+.account-burn-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: var(--warn);
+  animation: pulseAnim 1.5s ease-in-out infinite;
+  flex-shrink: 0;
+}
+
+.account-drawer {
+  margin-bottom: 10px;
+  border-color: var(--accent-border);
+}
+
+.account-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.account-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-secondary);
+}
+
+.account-row-active {
+  border-color: var(--accent-border);
+  background: var(--accent-soft);
+}
+
+.account-row-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 160px;
+  flex: 1;
+}
+
+.account-row-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.account-name {
+  font-weight: 650;
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+
+.tag-active-account {
+  background: var(--accent-strong);
+  color: #fff;
+  border-color: transparent;
+}
+
+.account-row-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.account-row-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.account-rename-form {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  flex-wrap: wrap;
+}
+
+.account-add-panel {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-primary);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.account-add-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.other-burn-banner {
+  margin-bottom: 10px;
+}

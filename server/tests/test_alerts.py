@@ -48,3 +48,24 @@ def test_alerts_disabled_when_thresholds_zero():
     assert res["idle_runtimes"] == []
     assert assignments[0]["idle_minutes"] == 120
     assert assignments[0]["is_idle_alert"] is False
+
+
+def test_idle_tracking_preserved_across_account_switches():
+    alerts_mod.reset_tracker()
+    t0 = 1_700_000_000.0
+    prefs = {"idle_alert_minutes": 20, "low_balance_threshold": 0.0}
+
+    acct_a = [{"endpoint": "m-s-a", "name": "a_gpu", "hardware": "L4", "kernel_status": "idle"}]
+    alerts_mod.evaluate_alerts(acct_a, {"balance": 100.0}, prefs, now_ts=t0, account_id="a@test.com")
+
+    # Switch to account B (no active runtimes) 15 minutes later
+    alerts_mod.evaluate_alerts([], {"balance": 200.0}, prefs, now_ts=t0 + 15 * 60, account_id="b@test.com")
+
+    # Switch back to account A at +25 minutes: idle clock must NOT have been wiped!
+    res = alerts_mod.evaluate_alerts(
+        acct_a, {"balance": 100.0}, prefs, now_ts=t0 + 25 * 60, account_id="a@test.com"
+    )
+    assert acct_a[0]["idle_minutes"] == 25
+    assert acct_a[0]["is_idle_alert"] is True
+    assert len(res["idle_runtimes"]) == 1
+

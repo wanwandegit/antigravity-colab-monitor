@@ -61,8 +61,12 @@ class ColabEngine(RuntimeManagerMixin, KernelExecutorMixin, FileTransferMixin):
         get_data_dir: Callable[[], Path],
         load_settings: Callable[[], dict[str, Any]],
         save_settings: Callable[[dict[str, Any]], None],
+        get_credentials_for_account: Optional[
+            Callable[[str], tuple[Optional[Credentials], Optional[str], Optional[str]]]
+        ] = None,
     ) -> None:
         self._get_credentials = get_credentials
         self._get_data_dir = get_data_dir
         self._load_settings = load_settings
         self._save_settings = save_settings
+        self._get_credentials_for_account = get_credentials_for_account

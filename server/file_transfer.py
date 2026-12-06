@@ -35,10 +35,12 @@ class FileTransferMixin:
                 except Exception:
                     pass
 
-    def list_files(self, path: str = "/content", session: str = "") -> dict[str, Any]:
+    def list_files(
+        self, path: str = "/content", session: str = "", account: str = ""
+    ) -> dict[str, Any]:
         """List files or inspect a remote path on the Colab VM."""
-        s, _ = self.resolve_or_create_session(session=session, auto_create=False)  # type: ignore[attr-defined]
-        s = self._refresh_session_token_if_needed(s)  # type: ignore[attr-defined]
+        s, _ = self.resolve_or_create_session(session=session, auto_create=False, account=account)  # type: ignore[attr-defined]
+        s = self._refresh_session_token_if_needed(s, account=account)  # type: ignore[attr-defined]
         remote_norm = normalize_remote_path(path)
         contents = ContentsClient(s)
         data = contents.list_dir(remote_norm)
@@ -86,6 +88,7 @@ class FileTransferMixin:
         accelerator: str = "",
         high_mem: bool = False,
         auto_create: bool = True,
+        account: str = "",
     ) -> dict[str, Any]:
         """Upload a local file OR entire local directory to the Colab VM."""
         lp = Path(local_path).expanduser()
@@ -97,8 +100,9 @@ class FileTransferMixin:
             accelerator=accelerator,
             high_mem=high_mem,
             auto_create=auto_create,
+            account=account,
         )
-        s = self._refresh_session_token_if_needed(s)  # type: ignore[attr-defined]
+        s = self._refresh_session_token_if_needed(s, account=account)  # type: ignore[attr-defined]
         contents = ContentsClient(s)
 
         if lp.is_file():
@@ -162,6 +166,7 @@ class FileTransferMixin:
             session=s.name,
             auto_create=False,
             timeout=180.0,
+            account=account,
         )
         if not exec_res["ok"]:
             raise RuntimeError(f"远程解压目录失败：{exec_res.get('errors')}")
@@ -183,6 +188,7 @@ class FileTransferMixin:
         content_bytes: bytes,
         remote_dir: str = "/content",
         session: str = "",
+        account: str = "",
     ) -> dict[str, Any]:
         """Upload raw file bytes directly to a remote directory on an active Colab VM."""
         safe_name = Path(filename or "").name.strip()
@@ -191,8 +197,8 @@ class FileTransferMixin:
         if len(content_bytes) > MAX_DIRECT_UPLOAD_BYTES:
             raise ValueError("浏览器直传限制 20 MB 以内；更大文件请使用「按本机路径上传」")
 
-        s, _ = self.resolve_or_create_session(session=session, auto_create=False)  # type: ignore[attr-defined]
-        s = self._refresh_session_token_if_needed(s)  # type: ignore[attr-defined]
+        s, _ = self.resolve_or_create_session(session=session, auto_create=False, account=account)  # type: ignore[attr-defined]
+        s = self._refresh_session_token_if_needed(s, account=account)  # type: ignore[attr-defined]
         contents = ContentsClient(s)
 
         base_dir = normalize_remote_path(remote_dir or "/content").rstrip("/")
@@ -224,10 +230,11 @@ class FileTransferMixin:
         remote_path: str,
         local_path: str = "",
         session: str = "",
+        account: str = "",
     ) -> dict[str, Any]:
         """Download a remote file or directory from the Colab VM to local disk."""
-        s, _ = self.resolve_or_create_session(session=session, auto_create=False)  # type: ignore[attr-defined]
-        s = self._refresh_session_token_if_needed(s)  # type: ignore[attr-defined]
+        s, _ = self.resolve_or_create_session(session=session, auto_create=False, account=account)  # type: ignore[attr-defined]
+        s = self._refresh_session_token_if_needed(s, account=account)  # type: ignore[attr-defined]
         remote_norm = normalize_remote_path(remote_path)
         remote_name = Path(remote_norm).name or "download"
         if not (local_path or "").strip():
@@ -269,7 +276,7 @@ class FileTransferMixin:
             "print('Zipped')\n"
         )
         exec_res = self.run_code(  # type: ignore[attr-defined]
-            code=zip_code, session=s.name, auto_create=False, timeout=180.0
+            code=zip_code, session=s.name, auto_create=False, timeout=180.0, account=account
         )
         if not exec_res["ok"]:
             raise RuntimeError(f"远程打包目录失败：{exec_res.get('errors')}")
@@ -296,10 +303,12 @@ class FileTransferMixin:
             "endpoint": s.endpoint,
         }
 
-    def delete_file(self, remote_path: str, session: str = "") -> dict[str, Any]:
+    def delete_file(
+        self, remote_path: str, session: str = "", account: str = ""
+    ) -> dict[str, Any]:
         """Delete a file on the Colab VM."""
-        s, _ = self.resolve_or_create_session(session=session, auto_create=False)  # type: ignore[attr-defined]
-        s = self._refresh_session_token_if_needed(s)  # type: ignore[attr-defined]
+        s, _ = self.resolve_or_create_session(session=session, auto_create=False, account=account)  # type: ignore[attr-defined]
+        s = self._refresh_session_token_if_needed(s, account=account)  # type: ignore[attr-defined]
         remote_norm = normalize_remote_path(remote_path)
         contents = ContentsClient(s)
         contents.rm(remote_norm)

@@ -135,12 +135,14 @@ class KernelExecutorMixin:
         label: str,
         timeout: Optional[float] = 180.0,
         output_hook: Optional[Callable[[dict[str, Any]], None]] = None,
+        account: str = "",
     ) -> list[dict[str, Any]]:
         """Execute code on a SessionState with automatic kernel-loss self-healing."""
-        store = StateStore()
+        aid = self._resolve_account_scope(account)  # type: ignore[attr-defined]
+        store = self._state_store(aid)  # type: ignore[attr-defined]
         lock = get_endpoint_lock(s.endpoint)
         with lock:
-            s = self._refresh_session_token_if_needed(s)  # type: ignore[attr-defined]
+            s = self._refresh_session_token_if_needed(s, account=account)  # type: ignore[attr-defined]
 
             def _run_once(is_retry: bool) -> list[dict[str, Any]]:
                 was_fresh = not bool(s.kernel_id)
@@ -197,7 +199,7 @@ class KernelExecutorMixin:
                     s.session_id = None
                     s.token_expires_at = None
                     store.add(s)
-                    s = self._refresh_session_token_if_needed(s)  # type: ignore[attr-defined]
+                    s = self._refresh_session_token_if_needed(s, account=account)  # type: ignore[attr-defined]
                     return _run_once(is_retry=True)
                 raise
 
@@ -216,6 +218,7 @@ class KernelExecutorMixin:
         include_image_preview: bool = False,
         output_hook: Optional[Callable[[dict[str, Any]], None]] = None,
         on_session_ready: Optional[Callable[[SessionState, bool], None]] = None,
+        account: str = "",
     ) -> dict[str, Any]:
         """Run inline Python/IPython code or a local .py script directly on Colab."""
         source_code = code or ""
@@ -237,6 +240,7 @@ class KernelExecutorMixin:
             accelerator=accelerator,
             high_mem=high_mem,
             auto_create=auto_create,
+            account=account,
         )
         if on_session_ready is not None:
             try:
@@ -252,6 +256,7 @@ class KernelExecutorMixin:
                 label=label,
                 timeout=None if timeout <= 0 else float(timeout),
                 output_hook=output_hook,
+                account=account,
             )
             extracted = self._extract_outputs(
                 raw_outputs,
@@ -262,7 +267,7 @@ class KernelExecutorMixin:
         finally:
             if auto_stop:
                 try:
-                    self.stop_runtime(s.endpoint)  # type: ignore[attr-defined]
+                    self.stop_runtime(s.endpoint, account=account)  # type: ignore[attr-defined]
                     stopped_after = True
                 except Exception as exc:
                     logger.warning("auto_stop failed for %s: %s", s.endpoint, exc)
@@ -290,6 +295,7 @@ class KernelExecutorMixin:
         auto_stop: bool = False,
         timeout: float = 180.0,
         cwd: str = "",
+        account: str = "",
     ) -> dict[str, Any]:
         """Run a bash command directly on the Colab VM without SSH or VS Code."""
         cmd = (command or "").strip()
@@ -315,6 +321,7 @@ class KernelExecutorMixin:
             auto_create=auto_create,
             auto_stop=auto_stop,
             timeout=timeout,
+            account=account,
         )
 
         exit_code = 0 if res["ok"] else 1
@@ -347,6 +354,7 @@ class KernelExecutorMixin:
         stop_on_error: bool = True,
         timeout: float = 300.0,
         save_images_dir: str = "",
+        account: str = "",
     ) -> dict[str, Any]:
         """Execute a local .ipynb notebook directly on Google Colab and save outputs."""
         nb_path = Path(notebook_path).expanduser()
@@ -370,11 +378,13 @@ class KernelExecutorMixin:
             selected = code_cells
 
         t0 = time.monotonic()
+        aid = self._resolve_account_scope(account)  # type: ignore[attr-defined]
         s, was_created = self.resolve_or_create_session(  # type: ignore[attr-defined]
             session=session,
             accelerator=accelerator,
             high_mem=high_mem,
             auto_create=auto_create,
+            account=account,
         )
 
         cell_reports: list[dict[str, Any]] = []
@@ -382,11 +392,11 @@ class KernelExecutorMixin:
         stopped_after = False
         exec_count = 0
 
-        store = StateStore()
+        store = self._state_store(aid)  # type: ignore[attr-defined]
         lock = get_endpoint_lock(s.endpoint)
         try:
             with lock:
-                s = self._refresh_session_token_if_needed(s)  # type: ignore[attr-defined]
+                s = self._refresh_session_token_if_needed(s, account=account)  # type: ignore[attr-defined]
                 was_fresh = not bool(s.kernel_id)
 
                 def on_started(kid: str) -> None:
@@ -441,7 +451,7 @@ class KernelExecutorMixin:
                                 s.session_id = None
                                 s.token_expires_at = None
                                 store.add(s)
-                                s = self._refresh_session_token_if_needed(s)  # type: ignore[attr-defined]
+                                s = self._refresh_session_token_if_needed(s, account=account)  # type: ignore[attr-defined]
                                 rt = ColabRuntime(
                                     s.url,
                                     s.token,
@@ -536,7 +546,7 @@ class KernelExecutorMixin:
 
             if auto_stop:
                 try:
-                    self.stop_runtime(s.endpoint)  # type: ignore[attr-defined]
+                    self.stop_runtime(s.endpoint, account=account)  # type: ignore[attr-defined]
                     stopped_after = True
                 except Exception as exc:
                     logger.warning("auto_stop failed for %s: %s", s.endpoint, exc)
@@ -566,6 +576,7 @@ class KernelExecutorMixin:
         high_mem: bool = False,
         auto_create: bool = True,
         timeout: float = 300.0,
+        account: str = "",
     ) -> dict[str, Any]:
         """Install Python packages on a Colab VM (preferring uv, falling back to pip)."""
         pkgs = [str(p).strip() for p in (packages or []) if str(p).strip()]
@@ -577,8 +588,9 @@ class KernelExecutorMixin:
             accelerator=accelerator,
             high_mem=high_mem,
             auto_create=auto_create,
+            account=account,
         )
-        s = self._refresh_session_token_if_needed(s)  # type: ignore[attr-defined]
+        s = self._refresh_session_token_if_needed(s, account=account)  # type: ignore[attr-defined]
 
         install_args: list[str] = []
         if requirements_file:
@@ -612,6 +624,7 @@ class KernelExecutorMixin:
             session=s.name,
             auto_create=False,
             timeout=timeout,
+            account=account,
         )
         res["auto_created"] = was_created
         res["packages"] = install_args

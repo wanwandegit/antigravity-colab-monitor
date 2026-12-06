@@ -22,6 +22,7 @@ class _FakeEngine:
         include_image_preview=True,
         output_hook=None,
         on_session_ready=None,
+        account="",
     ):
         sess = SimpleNamespace(
             name=session or "demo_l4",
@@ -74,7 +75,7 @@ class _FakeEngine:
             "errors": [],
         }
 
-    def interrupt_kernel(self, session=""):
+    def interrupt_kernel(self, session="", account=""):
         self.interrupted_session = session
         self.interrupt_event.set()
         return {"ok": True, "session": session, "endpoint": "m-s-demo"}
