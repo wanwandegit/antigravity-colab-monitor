@@ -1,6 +1,6 @@
 {
   "mcpServers": {
-    "colab-monitor": {
+    "colab": {
       "command": "uv",
       "args": [
         "--directory",

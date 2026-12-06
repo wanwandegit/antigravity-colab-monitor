@@ -235,7 +235,7 @@ async function handleSaveSettings(
     }
 
     const res = await app.callServerTool({
-      name: "update_colab_monitor_settings",
+      name: "app_update_settings",
       arguments: args,
     });
     const sc: any = res.structuredContent;
@@ -359,7 +359,7 @@ async function handleDismissUpdate(version: string) {
   render();
   try {
     const res = await app.callServerTool({
-      name: "update_colab_monitor_settings",
+      name: "app_update_settings",
       arguments: { dismiss_update_version: version },
     });
     if (!res.isError) {
@@ -790,7 +790,7 @@ async function handleUploadPickedFile(file: File) {
     const buf = await file.arrayBuffer();
     const b64 = arrayBufferToBase64(buf);
     const res = await app.callServerTool({
-      name: "app_upload_colab_file",
+      name: "app_upload_file",
       arguments: {
         filename: file.name,
         content_base64: b64,

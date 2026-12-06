@@ -459,12 +459,12 @@ async def get_colab_status(
 
 
 @mcp.tool(
-    name="update_colab_monitor_settings",
+    name="app_update_settings",
     title="Update Colab Monitor Settings",
     description="Persist user preferences for the Colab Monitor dashboard (polling interval, default accelerator, billing day & monthly grant, idle/low-balance alerts, console history limit, auto update check, custom pricing URL, dismiss update notice, or cache resets).",
     meta=APP_ONLY_META,
 )
-async def update_colab_monitor_settings(
+async def app_update_settings(
     poll_interval_seconds: Optional[int] = None,
     default_accelerator: Optional[str] = None,
     auto_check_updates: Optional[bool] = None,
@@ -1197,12 +1197,12 @@ async def app_console_job(
 
 
 @mcp.tool(
-    name="app_upload_colab_file",
+    name="app_upload_file",
     title="Dashboard Upload File to Colab VM",
     description="App-only tool for uploading a file chosen in the dashboard file browser directly to the active Colab VM directory.",
     meta=APP_ONLY_META,
 )
-async def app_upload_colab_file(
+async def app_upload_file(
     filename: str,
     content_base64: str,
     remote_dir: str = "/content",

@@ -128,6 +128,9 @@ git clone https://github.com/wanwandegit/antigravity-colab-monitor.git ~/.gemini
 > [!TIP]
 > **后续升级**：只需执行 `git -C ~/.gemini/config/plugins/colab-monitor pull`（Windows PowerShell：`git -C "$HOME\.gemini\config\plugins\colab-monitor" pull`）或覆盖解压新版压缩包；更新后**直接重启 Antigravity**，或在左侧 **「自定义」**（插件管理）中**禁用再重新启用**该插件即可生效（全程本地完成，不消耗 AI 额度）。
 
+> [!NOTE]
+> **目录命名建议**：推荐使用简短目录名 `colab-monitor`（切勿使用过长的自定义插件目录名，避免拼接后的 MCP 完整工具名触达 Antigravity 的 64 字符上限）。如使用仓库默认名 `antigravity-colab-monitor` 直接克隆，最新代码已缩短内部服务前缀，所有工具均在 64 字符以内。
+
 ### 方式二：下载 Release 压缩包（无需 Git）
 
 从仓库右侧 [**Releases**](https://github.com/wanwandegit/antigravity-colab-monitor/releases) 下载 `colab-monitor-vX.Y.Z.zip`，解压到 `~/.gemini/config/plugins/`，确保最终目录为 `~/.gemini/config/plugins/colab-monitor/plugin.json`。

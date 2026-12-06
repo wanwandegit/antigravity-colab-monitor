@@ -1,4 +1,6 @@
 import inspect
+import json
+from pathlib import Path
 
 import pytest
 
@@ -32,6 +34,8 @@ async def test_all_tools_registered_async_and_clean_schemas():
         "app_start_colab_code",
         "app_poll_colab_job",
         "app_interrupt_colab_job",
+        "update_colab_monitor_settings",
+        "app_upload_colab_file",
     }
     assert tool_names.isdisjoint(removed)
 
@@ -41,10 +45,10 @@ async def test_all_tools_registered_async_and_clean_schemas():
         if (t.meta or {}).get("ui", {}).get("visibility") == ["app"]
     }
     assert app_only == {
-        "update_colab_monitor_settings",
+        "app_update_settings",
         "app_colab_auth",
         "app_console_job",
-        "app_upload_colab_file",
+        "app_upload_file",
     }
 
     for tool in tools:
@@ -53,6 +57,24 @@ async def test_all_tools_registered_async_and_clean_schemas():
 
         fn = getattr(server, tool.name)
         assert inspect.iscoroutinefunction(fn), f"Tool {tool.name} should be async"
+
+
+@pytest.mark.asyncio
+async def test_all_tools_fit_under_64_char_limit_even_under_repo_dir_name():
+    """Antigravity prefixes plugin tools as mcp_<dir>_<server_key>_<tool_name> with a 64-char cap."""
+    mcp_cfg_path = Path(__file__).resolve().parents[2] / "mcp_config.json"
+    mcp_cfg = json.loads(mcp_cfg_path.read_text(encoding="utf-8"))
+    server_keys = list((mcp_cfg.get("mcpServers") or {}).keys())
+    assert server_keys, "mcp_config.json must declare at least one MCP server"
+
+    tools = await server.mcp.list_tools()
+    for plugin_dir in ("colab-monitor", "antigravity-colab-monitor"):
+        for server_key in server_keys:
+            for tool in tools:
+                full_id = f"mcp_{plugin_dir}_{server_key}_{tool.name}"
+                assert len(full_id) <= 64, (
+                    f"Tool identifier exceeds 64-char limit ({len(full_id)}): {full_id}"
+                )
 
 
 @pytest.mark.asyncio
@@ -118,30 +140,30 @@ async def test_update_settings_validation_and_persistence(isolated_data_dir, mon
         },
     )
 
-    bad_poll = await server.update_colab_monitor_settings(poll_interval_seconds=7)
+    bad_poll = await server.app_update_settings(poll_interval_seconds=7)
     assert bad_poll.is_error is True
 
-    bad_day = await server.update_colab_monitor_settings(billing_day=40)
+    bad_day = await server.app_update_settings(billing_day=40)
     assert bad_day.is_error is True
 
-    bad_http = await server.update_colab_monitor_settings(
+    bad_http = await server.app_update_settings(
         pricing_url="http://insecure.example/p.json"
     )
     assert bad_http.is_error is True
 
-    bad_grant = await server.update_colab_monitor_settings(monthly_grant_units=0)
+    bad_grant = await server.app_update_settings(monthly_grant_units=0)
     assert bad_grant.is_error is True
 
-    bad_idle = await server.update_colab_monitor_settings(idle_alert_minutes=-1)
+    bad_idle = await server.app_update_settings(idle_alert_minutes=-1)
     assert bad_idle.is_error is True
 
-    bad_low = await server.update_colab_monitor_settings(low_balance_threshold=-5.0)
+    bad_low = await server.app_update_settings(low_balance_threshold=-5.0)
     assert bad_low.is_error is True
 
-    bad_hist = await server.update_colab_monitor_settings(console_history_limit=100)
+    bad_hist = await server.app_update_settings(console_history_limit=100)
     assert bad_hist.is_error is True
 
-    ok = await server.update_colab_monitor_settings(
+    ok = await server.app_update_settings(
         poll_interval_seconds=30,
         default_accelerator="l4",
         auto_check_updates=False,
@@ -167,7 +189,7 @@ async def test_update_settings_validation_and_persistence(isolated_data_dir, mon
     # Clear console history works cleanly
     settings_mod.append_console_history({"id": "a", "code": "print(1)", "ok": True})
     assert len(settings_mod.get_console_history(settings_mod.load_settings())) == 1
-    cleared = await server.update_colab_monitor_settings(clear_console_history=True)
+    cleared = await server.app_update_settings(clear_console_history=True)
     assert not cleared.is_error
     assert settings_mod.get_console_history(settings_mod.load_settings()) == []
 
@@ -186,10 +208,10 @@ async def test_dismiss_update_via_settings_and_billing_day(
         },
     )
 
-    err = await server.update_colab_monitor_settings(dismiss_update_version="")
+    err = await server.app_update_settings(dismiss_update_version="")
     assert err.is_error is True
 
-    ok = await server.update_colab_monitor_settings(dismiss_update_version="v0.7.0")
+    ok = await server.app_update_settings(dismiss_update_version="v0.7.0")
     assert not ok.is_error
     assert settings_mod.load_settings()["dismissed_update_version"] == "0.7.0"
     assert ok.structured_content["notice"] == "已忽略 v0.7.0 的更新提示"
