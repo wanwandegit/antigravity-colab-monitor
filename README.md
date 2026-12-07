@@ -11,7 +11,7 @@
 
 <p>
   <a href="https://github.com/wanwandegit/antigravity-colab-monitor/tags">
-    <img src="https://img.shields.io/badge/version-v0.7.0-f9ab00?style=flat-square" alt="Version" />
+    <img src="https://img.shields.io/badge/version-v0.7.1-f9ab00?style=flat-square" alt="Version" />
   </a>
   <a href="https://antigravity.google/">
     <img src="https://img.shields.io/badge/Antigravity-Plugin%20%2B%20MCP%20App-4285f4?style=flat-square&logo=google&logoColor=white" alt="Antigravity Plugin" />

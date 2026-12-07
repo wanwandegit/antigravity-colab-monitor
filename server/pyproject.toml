@@ -1,6 +1,6 @@
 [project]
 name = "colab-monitor-mcp"
-version = "0.7.0"
+version = "0.7.1"
 description = "Standalone Google Colab runtime controller, direct execution engine, and quota monitor MCP App for Antigravity"
 requires-python = ">=3.12"
 dependencies = [

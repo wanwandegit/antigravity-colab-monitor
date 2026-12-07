@@ -2,6 +2,14 @@
 
 All notable changes to **Colab Monitor** are documented in this file.
 
+## v0.7.1
+
+### 重要修复
+- **修复 Windows / 新账号操作实例报 `[Errno 2] No such file or directory: ...sessions.json.lock` 的问题**：
+  - 规避上游 `google-colab-cli` 中 `StateStore` 先初始化 `filelock.ReadWriteLock` 锁文件、后创建父目录的顺序缺陷：统一通过 `auth_adapter.open_state_store()` 在实例化 `StateStore` 前自动创建多账号目录及默认 `~/.config/colab-cli` 父目录，彻底解决新环境/新账号首次建机、执行代码或停止实例失败的问题。
+- **加固停止实例（止损）路径**：`stop_runtime()` 读取本地会话状态全程置于容错保护内，即使本地锁文件或磁盘异常，也绝不阻断向 Google Colab 发送 `unassign` 停机释放 GPU。
+- **补充回归测试**：新增真实 `StateStore` 跨目录创建与 `stop_runtime` 容错止损单元测试（共 83 项）。
+
 ## v0.7.0
 
 > [!IMPORTANT]

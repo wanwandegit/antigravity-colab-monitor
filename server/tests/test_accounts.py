@@ -253,3 +253,94 @@ def test_complete_oauth_flow_requires_all_scopes_with_friendly_error(isolated_en
     assert info["id"] == "ok@example.com"
     assert info["label"] == "备用号"
 
+
+def test_open_state_store_creates_missing_parent_dirs_and_roundtrips(isolated_env, monkeypatch):
+    from colab_cli.state import SessionState
+
+    tmp_path, _ = isolated_env
+    # Brand-new per-account directory does not exist yet
+    acct_path = settings_mod.account_sessions_path("fresh@example.com")
+    assert not acct_path.parent.exists()
+
+    store = auth_adapter.open_state_store("fresh@example.com")
+    assert acct_path.parent.is_dir()
+    assert store.list() == {}
+
+    sess = SessionState(
+        name="a100-test",
+        token="tok-proxy",
+        url="https://example.colab.proxy/",
+        endpoint="gpu-a100-s-test123",
+        accelerator="A100",
+    )
+    store.add(sess)
+    loaded = auth_adapter.open_state_store("fresh@example.com").list()
+    assert "a100-test" in loaded
+    assert loaded["a100-test"].endpoint == "gpu-a100-s-test123"
+
+    # Also verify default fallback (~/.config/colab-cli/sessions.json) creates parent dir
+    fake_home = tmp_path / "fresh_home"
+    monkeypatch.setattr(settings_mod.Path, "home", classmethod(lambda cls: fake_home))
+    default_store = auth_adapter.open_state_store(None)
+    assert (fake_home / ".config" / "colab-cli").is_dir()
+    assert default_store.list() == {}
+
+
+def test_stop_runtime_succeeds_on_fresh_account_without_existing_sessions_dir(isolated_env, monkeypatch):
+    from colab_engine import ColabEngine
+
+    def _init(s: dict):
+        settings_mod.ensure_account_entry(s, "fresh@example.com", email="fresh@example.com")
+        s["active_account"] = "fresh@example.com"
+
+    settings_mod.update_settings(_init)
+    acct_path = settings_mod.account_sessions_path("fresh@example.com")
+    assert not acct_path.parent.exists()
+
+    unassigned: list[str] = []
+
+    class _FakeClient:
+        def unassign(self, endpoint: str) -> None:
+            unassigned.append(endpoint)
+
+    eng = ColabEngine(
+        get_credentials=lambda: (None, None),
+        get_data_dir=settings_mod.get_data_dir,
+        load_settings=settings_mod.load_settings,
+        save_settings=settings_mod.save_settings,
+    )
+    monkeypatch.setattr(eng, "_require_client", lambda account="": (_FakeClient(), None))
+
+    label = eng.stop_runtime("gpu-a100-s-usc1f0-3b6rastotgc77")
+    assert label == "gpu-a100-s-usc1f0-3b6rastotgc77"
+    assert unassigned == ["gpu-a100-s-usc1f0-3b6rastotgc77"]
+    assert acct_path.parent.is_dir()
+
+
+def test_stop_runtime_still_unassigns_even_if_state_store_raises(isolated_env, monkeypatch):
+    from colab_engine import ColabEngine
+
+    unassigned: list[str] = []
+
+    class _FakeClient:
+        def unassign(self, endpoint: str) -> None:
+            unassigned.append(endpoint)
+
+    eng = ColabEngine(
+        get_credentials=lambda: (None, None),
+        get_data_dir=settings_mod.get_data_dir,
+        load_settings=settings_mod.load_settings,
+        save_settings=settings_mod.save_settings,
+    )
+    monkeypatch.setattr(eng, "_require_client", lambda account="": (_FakeClient(), None))
+
+    def _broken_store(account_id=None):
+        raise OSError("simulated disk lock error")
+
+    monkeypatch.setattr(eng, "_state_store", _broken_store)
+
+    label = eng.stop_runtime("gpu-a100-s-broken")
+    assert label == "gpu-a100-s-broken"
+    assert unassigned == ["gpu-a100-s-broken"]
+
+

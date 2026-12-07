@@ -70,6 +70,7 @@ __all__ = [
     "MULTI_KEYRING_SERVICE",
     "Prod",
     "StateStore",
+    "open_state_store",
     "shape_display_label",
     "load_oauth_client_config",
     "load_credentials_for_account",
@@ -123,6 +124,18 @@ def _delete_account_token(account_id: str) -> None:
         pass
     except Exception as exc:
         logger.debug("Ignoring keyring delete error for %s: %s", key, exc)
+
+
+def open_state_store(account_id: Optional[str] = None) -> StateStore:
+    """Open an isolated per-account (or default) StateStore, ensuring parent dirs exist first.
+
+    Works around an upstream `google-colab-cli` ordering bug where `_LockedFileStore.__init__`
+    initializes `filelock.ReadWriteLock(lock_path)` (which immediately opens the lock DB on
+    Windows SQLite backends) before calling `self._ensure_dir()`.
+    """
+    path = account_sessions_path(account_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return StateStore(str(path))
 
 
 def _copy_legacy_sessions_if_present(account_id: str) -> None:

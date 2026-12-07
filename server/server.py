@@ -26,7 +26,6 @@ from alerts import (  # noqa: E402
     mark_endpoint_active,
 )
 from auth_adapter import (  # noqa: E402
-    StateStore,
     begin_oauth_flow,
     complete_oauth_flow,
     create_colab_client,
@@ -34,6 +33,7 @@ from auth_adapter import (  # noqa: E402
     get_user_email,
     load_credentials_for_account,
     load_credentials_silent,
+    open_state_store,
     rename_account,
     shape_display_label,
     sign_out,
@@ -69,7 +69,6 @@ from settings import (  # noqa: E402
     MIN_CONSOLE_HISTORY_LIMIT,
     MIN_MONTHLY_GRANT_UNITS,
     PLUGIN_ROOT,
-    account_sessions_path,
     append_console_history,
     collect_preferences,
     get_account_settings,
@@ -453,11 +452,7 @@ def _collect_colab_cloud(
 
     local_by_endpoint = {}
     try:
-        store = (
-            StateStore(str(account_sessions_path(resolved_aid)))
-            if resolved_aid
-            else StateStore()
-        )
+        store = open_state_store(resolved_aid)
         local_sessions = store.list()
         local_by_endpoint = {s.endpoint: s for s in local_sessions.values()}
     except Exception as exc:

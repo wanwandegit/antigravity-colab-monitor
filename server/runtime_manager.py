@@ -25,6 +25,7 @@ from colab_cli.client import (
 from colab_cli.runtime import ColabRuntime
 from colab_cli.state import SessionState, StateStore
 
+from auth_adapter import open_state_store
 from engine_utils import (
     SPECS_PROBE_CODE,
     TOKEN_REFRESH_MARGIN,
@@ -38,7 +39,6 @@ from engine_utils import (
     resolve_hardware,
 )
 from settings import (
-    account_sessions_path,
     get_account_settings,
     get_mutable_account_bucket,
     resolve_account_id,
@@ -65,9 +65,7 @@ class RuntimeManagerMixin:
         return resolve_account_id(settings, "", strict=False)
 
     def _state_store(self, account_id: Optional[str] = None) -> StateStore:
-        if account_id:
-            return StateStore(str(account_sessions_path(account_id)))
-        return StateStore()
+        return open_state_store(account_id)
 
     def _require_client(
         self, account: str = ""
@@ -542,12 +540,13 @@ class RuntimeManagerMixin:
 
         aid = self._resolve_account_scope(account)
         client, _ = self._require_client(account=account)
-        store = self._state_store(aid)
+        store: Optional[StateStore] = None
         local_sessions = {}
         try:
+            store = self._state_store(aid)
             local_sessions = store.list()
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.debug("Ignoring local StateStore error during stop_runtime: %s", exc)
 
         endpoint = target
         matched_session: Optional[SessionState] = None
@@ -574,7 +573,7 @@ class RuntimeManagerMixin:
 
         client.unassign(endpoint)
 
-        if matched_session is not None:
+        if matched_session is not None and store is not None:
             try:
                 store.remove(matched_session.name)
             except Exception:
