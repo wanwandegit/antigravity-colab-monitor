@@ -78,6 +78,14 @@ def test_resolve_hardware_variants():
     v, a, s = engine_utils.resolve_hardware("t4", high_mem=True)
     assert (v, a, s) == (Variant.GPU, Accelerator.T4, Shape.HIGH_RAM)
 
+    v, a, s = engine_utils.resolve_hardware("a100", high_mem=True)
+    assert (v, a, s) == (Variant.GPU, Accelerator.A100, Shape.HIGH_RAM)
+
+    # Single-shape accelerators (G4, L4, H100, V5E1, V6E1) must never send shape=hm
+    for single_hw in ("g4", "l4", "h100", "v5e1", "v6e1"):
+        _, _, sh = engine_utils.resolve_hardware(single_hw, high_mem=True)
+        assert sh != Shape.HIGH_RAM, f"{single_hw} must not request Shape.HIGH_RAM"
+
     v, a, _ = engine_utils.resolve_hardware("v5e1")
     assert (v, a) == (Variant.TPU, Accelerator.V5E1)
 

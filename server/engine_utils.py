@@ -42,6 +42,12 @@ TPU_MAP: dict[str, Accelerator] = {
     "V6E1": Accelerator.V6E1,
 }
 
+# Only these accelerators offer a distinct High-RAM (shape=hm) machine shape on /tun/m/assign.
+# Single-shape accelerators (G4, L4, H100, V5E1, V6E1) reject shape=hm with HTTP 400.
+HIGH_MEM_SUPPORTED_ACCELERATORS = frozenset(
+    {Accelerator.NONE, Accelerator.T4, Accelerator.A100}
+)
+
 HARDWARE_CATALOG: dict[str, dict[str, Any]] = {
     "CPU": {
         "vram": "无 GPU",
@@ -65,14 +71,14 @@ HARDWARE_CATALOG: dict[str, dict[str, Any]] = {
         "note": "高性价比 GPU · 固定高内存规格",
     },
     "G4": {
-        "vram": "RTX PRO 6000",
-        "ram_standard": "高显存",
-        "ram_high_mem": "高内存",
-        "supports_high_mem": True,
-        "note": "新一代工作站级 GPU（以实时检测为准）",
+        "vram": "96 GB (RTX PRO 6000)",
+        "ram_standard": "固定高内存",
+        "ram_high_mem": None,
+        "supports_high_mem": False,
+        "note": "新一代工作站级 GPU · 固定单一规格",
     },
     "A100": {
-        "vram": "40 GB",
+        "vram": "40 / 80 GB",
         "ram_standard": "~83.5 GB",
         "ram_high_mem": "~167 GB",
         "supports_high_mem": True,
@@ -81,9 +87,9 @@ HARDWARE_CATALOG: dict[str, dict[str, Any]] = {
     "H100": {
         "vram": "80 GB",
         "ram_standard": "~167 GB",
-        "ram_high_mem": "~167 GB",
-        "supports_high_mem": True,
-        "note": "超大规模训练与推理",
+        "ram_high_mem": None,
+        "supports_high_mem": False,
+        "note": "超大规模训练与推理 · 固定高内存规格",
     },
     "V5E1": {
         "vram": "16 GB HBM",
@@ -227,7 +233,8 @@ def resolve_hardware(
     else:
         supported = ", ".join(["CPU", *GPU_MAP.keys(), *TPU_MAP.keys()])
         raise ValueError(f"不支持的硬件型号 '{accelerator}'，可选值：{supported}")
-    shape = resolve_assign_shape(accel, high_mem=high_mem)
+    effective_high_mem = bool(high_mem) and accel in HIGH_MEM_SUPPORTED_ACCELERATORS
+    shape = resolve_assign_shape(accel, high_mem=effective_high_mem)
     return variant, accel, shape
 
 

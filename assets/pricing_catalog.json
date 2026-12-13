@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-12-03",
+  "updated_at": "2026-12-13",
   "usd_per_cu_approx": 0.10,
   "note": "Reference Google Colab Compute Unit (CU/hr) rates. Live rates are auto-calibrated from /tun/m/ccu-info whenever a single runtime is active.",
   "models": {
@@ -66,23 +66,23 @@
     },
     "G4": {
       "category": "gpu",
-      "vram": "RTX PRO 6000",
-      "ram_standard": "高显存",
-      "ram_high_mem": "高内存",
-      "supports_high_mem": true,
+      "vram": "96 GB (RTX PRO 6000)",
+      "ram_standard": "固定高内存",
+      "ram_high_mem": null,
+      "supports_high_mem": false,
       "rate_standard": 8.90,
-      "rate_high_mem": 8.90,
-      "note": "新一代工作站级 GPU"
+      "rate_high_mem": null,
+      "note": "新一代工作站级 GPU · 固定单一规格"
     },
     "H100": {
       "category": "gpu",
       "vram": "80 GB",
       "ram_standard": "~167 GB",
-      "ram_high_mem": "~167 GB",
-      "supports_high_mem": true,
+      "ram_high_mem": null,
+      "supports_high_mem": false,
       "rate_standard": 18.05,
-      "rate_high_mem": 18.05,
-      "note": "超大规模训练与推理"
+      "rate_high_mem": null,
+      "note": "超大规模训练与推理 · 固定高内存规格"
     }
   }
 }

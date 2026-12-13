@@ -23,14 +23,14 @@ export const FALLBACK_CATALOG: Record<string, HardwareSpecRef> = {
     note: "高性价比 GPU · 固定高内存规格",
   },
   G4: {
-    vram: "RTX PRO 6000",
-    ram_standard: "高显存",
-    ram_high_mem: "高内存",
-    supports_high_mem: true,
-    note: "新一代工作站级 GPU（以实时检测为准）",
+    vram: "96 GB (RTX PRO 6000)",
+    ram_standard: "固定高内存",
+    ram_high_mem: null,
+    supports_high_mem: false,
+    note: "新一代工作站级 GPU · 固定单一规格",
   },
   A100: {
-    vram: "40 GB",
+    vram: "40 / 80 GB",
     ram_standard: "~83.5 GB",
     ram_high_mem: "~167 GB",
     supports_high_mem: true,
@@ -39,9 +39,9 @@ export const FALLBACK_CATALOG: Record<string, HardwareSpecRef> = {
   H100: {
     vram: "80 GB",
     ram_standard: "~167 GB",
-    ram_high_mem: "~167 GB",
-    supports_high_mem: true,
-    note: "超大规模训练与推理",
+    ram_high_mem: null,
+    supports_high_mem: false,
+    note: "超大规模训练与推理 · 固定高内存规格",
   },
   V5E1: {
     vram: "16 GB HBM",
