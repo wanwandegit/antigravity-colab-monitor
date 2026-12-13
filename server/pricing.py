@@ -29,6 +29,7 @@ DEFAULT_PRICING_URL = (
 )
 PRICING_AUTO_REFRESH_TTL_SEC = 12 * 3600
 PRICING_RETRY_COOLDOWN_SEC = 10 * 60
+SINGLE_SHAPE_ACCELERATORS = frozenset({"G4", "L4", "H100", "V5E1", "V6E1"})
 
 _pricing_lock = threading.Lock()
 _pricing_refreshing = False
@@ -258,11 +259,14 @@ def build_merged_catalog(
         )
         category = "cpu" if key == "CPU" else ("tpu" if is_tpu else "gpu")
 
-        supports_hm = bool(base.get("supports_high_mem", True))
+        if key in SINGLE_SHAPE_ACCELERATORS:
+            supports_hm = False
+        else:
+            supports_hm = bool(base.get("supports_high_mem", True))
         rate_std = base.get("rate_standard")
-        rate_hm = base.get("rate_high_mem")
+        rate_hm = base.get("rate_high_mem") if supports_hm else None
         rate_std_src = catalog_source if rate_std is not None else "unknown"
-        rate_hm_src = catalog_source if rate_hm is not None else "unknown"
+        rate_hm_src = catalog_source if (supports_hm and rate_hm is not None) else "unknown"
         obs_at: Optional[str] = None
 
         obs_std = observed.get(f"{key}:Standard")
@@ -292,7 +296,7 @@ def build_merged_catalog(
             "category": category,
             "vram": base.get("vram") or ("无 GPU" if key == "CPU" else "以实时检测为准"),
             "ram_standard": base.get("ram_standard") or "Standard",
-            "ram_high_mem": base.get("ram_high_mem"),
+            "ram_high_mem": base.get("ram_high_mem") if supports_hm else None,
             "supports_high_mem": supports_hm,
             "rate_standard": round(float(rate_std), 2) if rate_std is not None else None,
             "rate_high_mem": round(float(rate_hm), 2) if rate_hm is not None else None,

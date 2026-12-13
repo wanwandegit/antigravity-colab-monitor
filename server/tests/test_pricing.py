@@ -74,6 +74,43 @@ def test_build_merged_catalog_precedence_and_new_model():
     assert merged["V5E1"]["eligible"] is True
 
 
+def test_build_merged_catalog_clamps_stale_single_shape_high_mem():
+    stale_catalog = {
+        "models": {
+            "G4": {
+                "category": "gpu",
+                "vram": "RTX PRO 6000",
+                "ram_standard": "高显存",
+                "ram_high_mem": "高内存",
+                "supports_high_mem": True,
+                "rate_standard": 8.90,
+                "rate_high_mem": 8.90,
+            },
+            "H100": {
+                "category": "gpu",
+                "vram": "80 GB",
+                "ram_standard": "~167 GB",
+                "ram_high_mem": "~167 GB",
+                "supports_high_mem": True,
+                "rate_standard": 18.05,
+                "rate_high_mem": 18.05,
+            },
+        }
+    }
+    merged, _ = pricing_mod.build_merged_catalog(
+        catalog=stale_catalog,
+        catalog_source="remote",
+        settings={},
+        eligible_gpus=["G4", "H100"],
+        ineligible_gpus=[],
+        eligible_tpus=[],
+    )
+    for hw in ("G4", "H100"):
+        assert merged[hw]["supports_high_mem"] is False
+        assert merged[hw]["ram_high_mem"] is None
+        assert merged[hw]["rate_high_mem"] is None
+
+
 def test_observe_live_rate_guards(isolated_data_dir):
     # 0 runtimes -> ignored
     assert pricing_mod.observe_live_rate([], 1.5) is None
