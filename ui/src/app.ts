@@ -27,7 +27,7 @@ import { renderOnboarding } from "./views/onboarding.js";
 import { renderOverviewTab } from "./views/overview.js";
 import { renderSettingsPanel, renderUpdatePopup } from "./views/settings.js";
 
-const app = new App({ name: "Colab Monitor", version: "0.7.1" }, {});
+const app = new App({ name: "Colab Monitor", version: "0.8.0" }, {});
 
 function showToast(msg: string, type: "info" | "error" | "success" = "info") {
   state.toastMessage = msg;
@@ -146,6 +146,24 @@ function applySnapshotFromResult(result: any, silent = false) {
     state.authError = null;
   }
   syncConsoleTarget(state.currentSnapshot);
+  const liveEps = new Set(
+    (state.currentSnapshot.cloud.assignments || []).map((a) => a.endpoint)
+  );
+  for (const ep of Object.keys(state.driveMountJobs)) {
+    const matched = (state.currentSnapshot.cloud.assignments || []).find(
+      (a) => a.endpoint === ep
+    );
+    if (!liveEps.has(ep) || matched?.drive_mounted || !matched?.drive_mount_job) {
+      delete state.driveMountJobs[ep];
+    } else if (matched?.drive_mount_job) {
+      state.driveMountJobs[ep] = matched.drive_mount_job;
+    }
+  }
+  for (const a of state.currentSnapshot.cloud.assignments || []) {
+    if (a.drive_mount_job && !a.drive_mount_job.finished) {
+      state.driveMountJobs[a.endpoint] = a.drive_mount_job;
+    }
+  }
 
   if (silent && (isUserTyping() || state.showSettings || state.showAccountDrawer)) {
     const sub = document.getElementById("sync-time-label");
@@ -380,6 +398,8 @@ async function handleDismissUpdate(version: string) {
 
 function resetAccountTransientState() {
   stopConsolePolling();
+  state.driveMountBusyEndpoint = null;
+  state.driveMountJobs = {};
   state.consoleRunning = false;
   state.consoleJobId = null;
   state.consoleJobStatus = "idle";
@@ -619,6 +639,91 @@ async function handleInspectRuntime(endpointOrName: string) {
     showToast(`检测硬件参数失败: ${err?.message || err}`, "error");
   } finally {
     state.probingEndpoint = null;
+    render();
+  }
+}
+
+async function handleStartDriveMount(sessionKey: string, endpoint: string) {
+  if (state.driveMountBusyEndpoint) return;
+  state.driveMountBusyEndpoint = endpoint;
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: "mount_colab_drive",
+      arguments: { action: "start", session: sessionKey },
+    });
+    const sc: any = res.structuredContent;
+    if (res.isError || sc?.ok === false) {
+      showToast(sc?.error || "启动 Google Drive 挂载失败", "error");
+    } else {
+      const job = sc?.drive_job;
+      if (job && !job.finished) {
+        state.driveMountJobs[endpoint] = job;
+        if (job.status === "awaiting_auth" && job.auth_url) {
+          void app.openLink({ url: job.auth_url });
+          showToast("已打开 Google 授权页，点「Continue / 允许」后回面板点确认即可", "info");
+        }
+      } else {
+        delete state.driveMountJobs[endpoint];
+      }
+      if (sc?.snapshot) {
+        applySnapshotFromResult(res);
+      }
+    }
+  } catch (err: any) {
+    showToast(`启动 Google Drive 挂载失败: ${err?.message || err}`, "error");
+  } finally {
+    state.driveMountBusyEndpoint = null;
+    render();
+  }
+}
+
+async function handleConfirmDriveMount(jobId: string, endpoint: string) {
+  if (state.driveMountBusyEndpoint) return;
+  state.driveMountBusyEndpoint = endpoint;
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: "mount_colab_drive",
+      arguments: { action: "confirm", job_id: jobId },
+    });
+    const sc: any = res.structuredContent;
+    if (res.isError || sc?.ok === false) {
+      delete state.driveMountJobs[endpoint];
+      showToast(sc?.error || "Google Drive 挂载失败", "error");
+    } else {
+      delete state.driveMountJobs[endpoint];
+      applySnapshotFromResult(res);
+    }
+  } catch (err: any) {
+    delete state.driveMountJobs[endpoint];
+    showToast(`Google Drive 挂载失败: ${err?.message || err}`, "error");
+  } finally {
+    state.driveMountBusyEndpoint = null;
+    render();
+  }
+}
+
+async function handleCancelDriveMount(jobId: string, endpoint: string) {
+  if (state.driveMountBusyEndpoint) return;
+  state.driveMountBusyEndpoint = endpoint;
+  render();
+  try {
+    const res = await app.callServerTool({
+      name: "mount_colab_drive",
+      arguments: { action: "cancel", job_id: jobId, session: endpoint },
+    });
+    delete state.driveMountJobs[endpoint];
+    if (!res.isError && (res.structuredContent as any)?.snapshot) {
+      applySnapshotFromResult(res);
+    } else {
+      showToast("已取消挂载 Google Drive", "info");
+    }
+  } catch (err: any) {
+    delete state.driveMountJobs[endpoint];
+    showToast(`取消挂载失败: ${err?.message || err}`, "error");
+  } finally {
+    state.driveMountBusyEndpoint = null;
     render();
   }
 }
@@ -1707,6 +1812,50 @@ function bindEvents() {
         state.showFileBrowser = true;
         void handleLoadFiles("/content", key);
       }
+    });
+  });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-open-drive-files]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.openDriveFiles;
+      const drivePath = btn.dataset.drivePath || "/content/drive/MyDrive";
+      if (key) {
+        state.consoleTarget = `session:${key}`;
+        state.activeTab = "console";
+        state.showFileBrowser = true;
+        void handleLoadFiles(drivePath, key);
+      }
+    });
+  });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-mount-drive]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const key = btn.dataset.mountDrive;
+      const ep = btn.dataset.driveEp || key;
+      if (key && ep) void handleStartDriveMount(key, ep);
+    });
+  });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-confirm-drive]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const jid = btn.dataset.confirmDrive;
+      const ep = btn.dataset.driveEp || "";
+      if (jid) void handleConfirmDriveMount(jid, ep);
+    });
+  });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-reopen-drive-auth]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const url = btn.dataset.reopenDriveAuth;
+      if (url) void app.openLink({ url });
+    });
+  });
+
+  root.querySelectorAll<HTMLButtonElement>("[data-cancel-drive]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const jid = btn.dataset.cancelDrive || "";
+      const ep = btn.dataset.driveEp || "";
+      void handleCancelDriveMount(jid, ep);
     });
   });
 

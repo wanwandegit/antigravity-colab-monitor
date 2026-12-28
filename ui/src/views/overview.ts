@@ -493,6 +493,15 @@ export function renderOverviewTab(snap: Snapshot): string {
                 a.rate_hourly !== null && a.rate_hourly !== undefined
                   ? `${a.rate_source === "live" ? "" : "~"}${a.rate_hourly.toFixed(2)} CU/hr`
                   : null;
+              const driveJob = a.drive_mount_job || state.driveMountJobs[a.endpoint] || null;
+              const isDriveBusy = state.driveMountBusyEndpoint === a.endpoint;
+              const isAwaitingDriveAuth =
+                driveJob && !driveJob.finished && driveJob.status === "awaiting_auth";
+              const isDriveMounting =
+                driveJob &&
+                !driveJob.finished &&
+                (driveJob.status === "starting" || driveJob.status === "mounting");
+              const driveMountedPath = a.drive_mounted || null;
 
               return `
                 <div class="runtime-card ${hardwareAccentClass(a.hardware)} ${isIdleAlert ? "runtime-card-idle-alert" : ""}">
@@ -502,9 +511,44 @@ export function renderOverviewTab(snap: Snapshot): string {
                       <span class="item-title">${escapeHtml(a.name || a.endpoint)}</span>
                       <span class="tag">${escapeHtml(a.shape)}</span>
                       ${rtRate ? `<span class="tag">${escapeHtml(rtRate)}</span>` : ""}
+                      ${driveMountedPath ? `<span class="tag tag-drive-mounted" title="Google Drive 已挂载到 ${escapeHtml(driveMountedPath)}/MyDrive">Drive 已挂载</span>` : ""}
                     </div>
                     <span class="pill ${kPillClass}">${escapeHtml(kLabel)}</span>
                   </div>
+
+                  ${
+                    isAwaitingDriveAuth && driveJob
+                      ? `
+                    <div class="drive-mount-bar">
+                      <div class="drive-mount-text">
+                        <strong>等待 Google Drive 授权确认</strong>
+                        <span>已打开官方授权页，请选择 <code>${escapeHtml(driveJob.account_email || cloud.email || "当前账号")}</code> 点击「Continue / 允许」（无需复制代码），完成后点右侧按钮：</span>
+                      </div>
+                      <div class="controls">
+                        <button type="button" class="btn btn-primary btn-sm" data-confirm-drive="${escapeHtml(driveJob.job_id)}" data-drive-ep="${escapeHtml(a.endpoint)}" ${isDriveBusy ? "disabled" : ""}>
+                          ${isDriveBusy ? "正在挂载..." : "我已允许，完成挂载"}
+                        </button>
+                        ${
+                          driveJob.auth_url
+                            ? `<button type="button" class="btn btn-secondary btn-sm" data-reopen-drive-auth="${escapeHtml(driveJob.auth_url)}">重新打开授权页</button>`
+                            : ""
+                        }
+                        <button type="button" class="btn btn-ghost btn-sm" data-cancel-drive="${escapeHtml(driveJob.job_id)}" data-drive-ep="${escapeHtml(a.endpoint)}" ${isDriveBusy ? "disabled" : ""}>取消</button>
+                      </div>
+                    </div>
+                  `
+                      : isDriveMounting && driveJob
+                      ? `
+                    <div class="drive-mount-bar">
+                      <div class="drive-mount-text">
+                        <strong>正在挂载 Google Drive…</strong>
+                        <span>${escapeHtml(driveJob.message || `目标路径 ${driveJob.mount_path}`)}</span>
+                      </div>
+                      <button type="button" class="btn btn-ghost btn-sm" data-cancel-drive="${escapeHtml(driveJob.job_id)}" data-drive-ep="${escapeHtml(a.endpoint)}" ${isDriveBusy ? "disabled" : ""}>取消</button>
+                    </div>
+                  `
+                      : ""
+                  }
 
                   ${renderRuntimeSpecsPanel(a, Boolean(isProbing))}
 
@@ -543,6 +587,15 @@ export function renderOverviewTab(snap: Snapshot): string {
                             <button class="btn btn-ghost btn-sm" data-open-files="${escapeHtml(targetKey)}" title="查看此服务器上的 /content 文件列表">
                               ${ICONS.folder}<span>文件</span>
                             </button>
+                            ${
+                              driveMountedPath
+                                ? `<button class="btn btn-ghost btn-sm" data-open-drive-files="${escapeHtml(targetKey)}" data-drive-path="${escapeHtml(`${driveMountedPath}/MyDrive`)}" title="在文件浏览器打开 Google Drive (${escapeHtml(driveMountedPath)}/MyDrive)">
+                                    ${ICONS.drive}<span>云盘</span>
+                                  </button>`
+                                : `<button class="btn btn-ghost btn-sm" data-mount-drive="${escapeHtml(targetKey)}" data-drive-ep="${escapeHtml(a.endpoint)}" ${isDriveBusy || isAwaitingDriveAuth || isDriveMounting ? "disabled" : ""} title="使用 Colab 官方协议一键挂载 Google Drive 到 /content/drive">
+                                    ${ICONS.drive}<span>${isDriveBusy || isDriveMounting ? "挂载中..." : isAwaitingDriveAuth ? "待授权" : "挂载 Drive"}</span>
+                                  </button>`
+                            }
                             <button class="btn btn-ghost btn-sm" data-inspect-runtime="${escapeHtml(targetKey)}" ${isProbing ? "disabled" : ""} title="检测实时显存 / 内存 / 磁盘占用">
                               ${ICONS.chip}<span>${isProbing ? "检测中..." : "刷新硬件"}</span>
                             </button>

@@ -30,7 +30,9 @@ from auth_adapter import (  # noqa: E402
     complete_oauth_flow,
     create_colab_client,
     fetch_raw_ccu_info,
+    format_network_error,
     get_user_email,
+    list_assignments_with_retry,
     load_credentials_for_account,
     load_credentials_silent,
     open_state_store,
@@ -45,6 +47,7 @@ from colab_engine import (  # noqa: E402
     hardware_label,
 )
 from console_jobs import ConsoleJob, ConsoleJobManager  # noqa: E402
+from drive_mount import DEFAULT_MOUNT_PATH, DriveMountManager  # noqa: E402
 from formatters import (  # noqa: E402
     format_exec_summary,
     format_notebook_summary,
@@ -108,6 +111,13 @@ engine = ColabEngine(
     load_settings=load_settings,
     save_settings=save_settings,
     get_credentials_for_account=load_credentials_for_account,
+)
+
+drive_mount_manager = DriveMountManager(
+    engine=engine,
+    get_credentials_for_account_fn=load_credentials_for_account,
+    get_user_email_fn=get_user_email,
+    on_mounted=lambda ep, _mp: mark_endpoint_active(ep),
 )
 
 OTHER_ACCOUNTS_CACHE_TTL_SEC = 45.0
@@ -231,8 +241,15 @@ def _fetch_single_account_brief(
         }
     else:
         try:
-            sess, _ = create_colab_client(creds)
-            raw = fetch_raw_ccu_info(sess, timeout=6.0)
+            sess, _ = create_colab_client(creds, account_id=aid)
+            raw = fetch_raw_ccu_info(
+                sess,
+                timeout=6.0,
+                creds=creds,
+                account_id=aid,
+                max_retries=2,
+                total_budget=10.0,
+            )
             summary = {
                 "authenticated": True,
                 "balance": round(float(raw.get("currentBalance", 0.0)), 2),
@@ -247,7 +264,7 @@ def _fetch_single_account_brief(
                 "balance": None,
                 "rate_hourly": 0.0,
                 "assignments_count": 0,
-                "error": str(exc),
+                "error": format_network_error(exc),
             }
 
     with _other_accounts_cache_lock:
@@ -413,7 +430,7 @@ def _collect_colab_cloud(
     email = get_user_email(creds) or (
         str(acct_settings.get("email")) if acct_settings.get("email") else resolved_aid
     )
-    session, client = create_colab_client(creds)
+    session, client = create_colab_client(creds, account_id=resolved_aid)
 
     usage_data: Optional[dict[str, Any]] = None
     eligible_gpus: list[str] = []
@@ -424,7 +441,14 @@ def _collect_colab_cloud(
     auto_notice: Optional[str] = None
 
     try:
-        raw_ccu = fetch_raw_ccu_info(session)
+        raw_ccu = fetch_raw_ccu_info(
+            session,
+            timeout=8.0,
+            creds=creds,
+            account_id=resolved_aid,
+            max_retries=3,
+            total_budget=15.0,
+        )
         balance = round(float(raw_ccu.get("currentBalance", 0.0)), 2)
         rate = round(float(raw_ccu.get("consumptionRateHourly", 0.0)), 2)
         assignments_count = int(raw_ccu.get("assignmentsCount", 0))
@@ -448,7 +472,7 @@ def _collect_colab_cloud(
         renewal["next_expiring"] = compute_expiring_info(acct_settings, balance)
     except Exception as exc:
         logger.warning("Failed fetching Colab CCU info: %s", exc)
-        errors.append(f"用量查询失败: {exc}")
+        errors.append(f"用量查询失败：{format_network_error(exc)}")
 
     local_by_endpoint = {}
     try:
@@ -459,9 +483,16 @@ def _collect_colab_cloud(
         logger.debug("Failed reading local colab-cli store: %s", exc)
 
     try:
-        assignments = client.list_assignments()
+        assignments = list_assignments_with_retry(
+            client,
+            creds=creds,
+            account_id=resolved_aid,
+            max_retries=2,
+            total_budget=15.0,
+        )
         active_eps = {a.endpoint for a in assignments}
         engine.prune_specs_cache(active_eps, account_id=resolved_aid)
+        drive_mount_manager.prune_endpoints(active_eps, account_id=resolved_aid)
         for a in assignments:
             hw_label = hardware_label(a.accelerator.value)
             local = local_by_endpoint.get(a.endpoint)
@@ -494,11 +525,13 @@ def _collect_colab_cloud(
                     "running_task": local.running if local else None,
                     "last_execution": last_exec_str,
                     "specs": engine.get_cached_specs(a.endpoint, account_id=resolved_aid),
+                    "drive_mounted": drive_mount_manager.get_mounted_path(a.endpoint),
+                    "drive_mount_job": drive_mount_manager.get_job_for_endpoint(a.endpoint),
                 }
             )
     except Exception as exc:
         logger.warning("Failed listing Colab assignments: %s", exc)
-        errors.append(f"实例列表查询失败: {exc}")
+        errors.append(f"实例列表查询失败：{format_network_error(exc)}")
 
     if usage_data is not None:
         observed_settings = observe_live_rate(
@@ -922,6 +955,10 @@ async def stop_colab_runtime(
         label = await asyncio.to_thread(
             engine.stop_runtime, endpoint_or_name, account=account
         )
+        drive_mount_manager.clear_endpoint(endpoint_or_name)
+        if "(" in label and label.endswith(")"):
+            ep_part = label.rsplit("(", 1)[-1].rstrip(")").strip()
+            drive_mount_manager.clear_endpoint(ep_part)
         _invalidate_accounts_cache()
         return _tool_result(
             await asyncio.to_thread(
@@ -1432,6 +1469,8 @@ async def app_colab_auth(
     if act == "sign_out":
         try:
             removed_id, next_active = await asyncio.to_thread(sign_out, account)
+            if removed_id:
+                drive_mount_manager.cancel_for_account(removed_id)
             _invalidate_accounts_cache()
             if removed_id and next_active:
                 notice = f"已移除账号 {removed_id}，当前已切换至 {next_active}"
@@ -1562,6 +1601,101 @@ async def app_upload_file(
         )
     except Exception as exc:
         return _error_result(f"上传文件失败：{exc}")
+
+
+@mcp.tool(
+    name="mount_colab_drive",
+    title="Mount Google Drive on Colab VM",
+    description=(
+        "Mount Google Drive onto an active Google Colab VM using Colab's official credentials-propagation protocol "
+        "(no rclone or third-party binaries). Two-step flow: "
+        "1) Call action='start' (with optional session/mount_path/account). If Google requires one-time browser approval, "
+        "it returns status='awaiting_auth' with job_id and auth_url — show auth_url to the user and ask them to click Allow "
+        "for the matching Google account, then reply when done. "
+        "2) Call action='confirm' with that job_id to finish mounting /content/drive/MyDrive. "
+        "Also supports action='status' and action='cancel'."
+    ),
+    meta=MODEL_AND_APP_META,
+)
+async def mount_colab_drive(
+    action: Literal["start", "confirm", "status", "cancel"] = "start",
+    session: str = "",
+    job_id: str = "",
+    mount_path: str = DEFAULT_MOUNT_PATH,
+    account: str = "",
+) -> types.CallToolResult:
+    act = (action or "start").strip().lower()
+    try:
+        if act == "start":
+            job = await asyncio.to_thread(
+                drive_mount_manager.start_mount,
+                session=session,
+                mount_path=mount_path,
+                account=account,
+            )
+            status = job.get("status")
+            if status == "error":
+                return _error_result(str(job.get("error") or "挂载 Google Drive 失败"))
+            payload: dict[str, Any] = {"ok": True, "drive_job": job}
+            if status == "mounted":
+                payload["snapshot"] = await asyncio.to_thread(
+                    _collect_snapshot, job.get("message"), False, False, account
+                )
+                text = str(job.get("message") or f"Google Drive 已挂载到 {job.get('mount_path')}/MyDrive")
+            elif status == "awaiting_auth" and job.get("auth_url"):
+                acct_hint = job.get("account_email") or "当前账号"
+                text = (
+                    f"等待浏览器授权挂载 Google Drive（job_id: {job['job_id']}，目标路径: {job['mount_path']}/MyDrive）。\n"
+                    f"请让用户在浏览器打开以下 Google 官方链接，选择 {acct_hint} 并点击「Continue / 允许」（无需复制代码）：\n"
+                    f"{job['auth_url']}\n"
+                    f"用户确认点完「Continue / 允许」后，立即调用 mount_colab_drive(action='confirm', job_id='{job['job_id']}') 完成挂载。"
+                )
+            else:
+                text = str(job.get("message") or f"Drive 挂载状态：{status}")
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=text)],
+                structuredContent=payload,
+            )
+        if act == "confirm":
+            job = await asyncio.to_thread(drive_mount_manager.confirm_auth, job_id)
+            if job.get("status") == "error":
+                return _error_result(str(job.get("error") or "Google Drive 挂载失败"))
+            notice = job.get("message") if job.get("status") == "mounted" else None
+            snap = await asyncio.to_thread(_collect_snapshot, notice, False, False, account)
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text=str(job.get("message") or ""))],
+                structuredContent={"ok": True, "drive_job": job, "snapshot": snap},
+            )
+        if act == "status":
+            job = (
+                drive_mount_manager.get_job(job_id)
+                if job_id
+                else drive_mount_manager.get_job_for_endpoint(session)
+            )
+            return types.CallToolResult(
+                content=[
+                    types.TextContent(
+                        type="text",
+                        text=str((job or {}).get("message") or "当前无进行中的 Google Drive 挂载任务"),
+                    )
+                ],
+                structuredContent={"ok": True, "drive_job": job},
+            )
+        if act == "cancel":
+            job = drive_mount_manager.cancel_mount(job_id=job_id, endpoint=session)
+            snap = await asyncio.to_thread(
+                _collect_snapshot, "已取消 Google Drive 挂载", False, False, account
+            )
+            return types.CallToolResult(
+                content=[types.TextContent(type="text", text="已取消 Google Drive 挂载")],
+                structuredContent={"ok": True, "drive_job": job, "snapshot": snap},
+            )
+        return _error_result(f"不支持的挂载操作：{action}")
+    except (ValueError, RuntimeError) as exc:
+        return _error_result(str(exc))
+    except Exception as exc:
+        logger.warning("Drive mount action '%s' failed: %s", act, exc)
+        return _error_result(f"挂载 Google Drive 失败：{exc}")
 
 
 def main() -> None:

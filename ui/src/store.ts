@@ -53,6 +53,8 @@ export const state: AppState = {
   stoppingEndpoint: null,
   restartingEndpoint: null,
   probingEndpoint: null,
+  driveMountBusyEndpoint: null,
+  driveMountJobs: {},
   copiedKey: null,
   copyTimer: null,
 

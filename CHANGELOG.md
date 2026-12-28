@@ -2,6 +2,25 @@
 
 All notable changes to **Colab Monitor** are documented in this file.
 
+## v0.8.0
+
+### 新功能
+- **官方协议一键挂载 Google Drive（聊天与面板双向支持）**：
+  - 新增 `mount_colab_drive` MCP 工具与云端服务器卡片「挂载 Drive」按钮，完整接入 Google Colab 官方 `credentials-propagation` 协议（零 `rclone` / 零第三方二进制依赖、不向云端 VM 写入长期 Drive 凭据、天然支持多账号隔离）。
+  - 点击「挂载 Drive」自动打开 Google 官方授权页（无需复制授权码），点击「Continue / 允许」后回面板点「我已允许，完成挂载」即可秒挂 `/content/drive/MyDrive`；挂载成功后卡片亮起绿色 `Drive 已挂载` 徽章并提供「云盘」快捷入口直达内置文件浏览器。
+  - 在对话中可直接让 AI 调用 `mount_colab_drive` 协助挂载并衔接后续训练/文件操作。
+
+### 稳定性与体验优化
+- **网络与代理抗断连升级（解决频发 `SSLEOFError`）**：
+  - 在 `auth_adapter.py` 中新增按账号隔离的 Keep-Alive `AuthorizedSession` 连接池（按凭证指纹自动校验并在重登/退出时清理），避免每 15 秒刷新反复重做 TLS 握手，显著降低代理环境下偶发 `UNEXPECTED_EOF_WHILE_READING` 报错并提升刷新速度。
+  - 对纯只读接口（`fetch_raw_ccu_info`、`list_assignments_with_retry`）加入总预算封顶（≤15s）的瞬断自动重试与坏连接自愈重建（遇超时最多补试 1 次，断网不卡死面板；HTTP 401/403 不浪费重试）。
+  - 将冗长的英文 urllib3/OpenSSL 堆栈翻译为简明中文诊断提示（保留关键异常类型便于排障）。
+
+### 修复与依赖升级
+- **修复 `G4 / H100` 单规格机型高内存参数导致 HTTP 400 的问题**：
+  - 在 `resolve_hardware()` 中限定仅 `{CPU, T4, A100}` 允许传 `shape=hm`，单规格机型（`G4 / L4 / H100 / V5E1 / V6E1`）自动忽略 `high_mem`；同步更新费率与硬件目录（补充 `G4` 96 GB 显存标注）并在 `build_merged_catalog()` 中对旧缓存强制兜底。
+- **升级上游依赖**：`google-colab-cli` 升级至 `>=0.8.1,<1.0.0`，单元测试扩充至 94 项。
+
 ## v0.7.1
 
 ### 重要修复

@@ -20,7 +20,7 @@ def isolated_data_dir(tmp_path):
 async def test_all_tools_registered_async_and_clean_schemas():
     tools = await server.mcp.list_tools()
     tool_names = {t.name for t in tools}
-    assert len(tools) == 21
+    assert len(tools) == 22
 
     removed = {
         "app_run_colab_code",
@@ -50,6 +50,7 @@ async def test_all_tools_registered_async_and_clean_schemas():
         "app_console_job",
         "app_upload_file",
     }
+    assert "mount_colab_drive" in tool_names
 
     for tool in tools:
         props = tool.input_schema.get("properties") or {}

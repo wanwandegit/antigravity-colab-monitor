@@ -11,6 +11,7 @@ import logging
 import os
 import shutil
 import threading
+import time
 import uuid
 from importlib import resources
 from pathlib import Path
@@ -64,6 +65,8 @@ _account_locks: dict[str, threading.Lock] = {}
 _pending_flow: Optional[InstalledAppFlow] = None
 _pending_label: str = ""
 _email_cache: dict[str, str] = {}
+_session_pool_lock = threading.Lock()
+_session_pool: dict[str, tuple[str, AuthorizedSession]] = {}
 
 __all__ = [
     "Client",
@@ -77,6 +80,9 @@ __all__ = [
     "load_credentials_silent",
     "get_user_email",
     "fetch_raw_ccu_info",
+    "list_assignments_with_retry",
+    "format_network_error",
+    "invalidate_session_pool",
     "create_colab_client",
     "begin_oauth_flow",
     "complete_oauth_flow",
@@ -306,28 +312,233 @@ def load_credentials_silent(
     return creds, err
 
 
-def fetch_raw_ccu_info(session: AuthorizedSession, timeout: float = 10.0) -> dict[str, Any]:
+def _creds_fingerprint(creds: Any) -> str:
+    return str(
+        getattr(creds, "refresh_token", None)
+        or getattr(creds, "token", None)
+        or id(creds)
+    )
+
+
+def _pool_key(creds: Any, account_id: Optional[str] = None) -> str:
+    aid = normalize_account_id(account_id)
+    if aid:
+        return f"acct:{aid}"
+    return f"cred:{_creds_fingerprint(creds)[:32]}"
+
+
+def invalidate_session_pool(account_id: Optional[str] = None) -> None:
+    """Drop cached Keep-Alive AuthorizedSession(s) so the next request opens a clean TLS tunnel."""
+    with _session_pool_lock:
+        if account_id is None:
+            _session_pool.clear()
+        else:
+            aid = normalize_account_id(account_id)
+            _session_pool.pop(f"acct:{aid}", None)
+            _session_pool.pop(aid, None)
+
+
+def _get_or_create_session(
+    creds: Credentials,
+    account_id: Optional[str] = None,
+    *,
+    force_new: bool = False,
+) -> AuthorizedSession:
+    key = _pool_key(creds, account_id)
+    fp = _creds_fingerprint(creds)
+    with _session_pool_lock:
+        if not force_new:
+            cached = _session_pool.get(key)
+            if cached is not None and cached[0] == fp:
+                return cached[1]
+        session = AuthorizedSession(creds)
+        _session_pool[key] = (fp, session)
+        return session
+
+
+def _is_transient_transport_error(exc: Exception) -> tuple[bool, bool]:
+    """Return ``(is_retryable, is_timeout)`` for transient proxy/TLS/socket failures."""
+    if isinstance(
+        exc,
+        (
+            requests.exceptions.ReadTimeout,
+            requests.exceptions.ConnectTimeout,
+            requests.exceptions.Timeout,
+        ),
+    ):
+        return True, True
+    if isinstance(
+        exc,
+        (
+            requests.exceptions.SSLError,
+            requests.exceptions.ProxyError,
+            requests.exceptions.ConnectionError,
+        ),
+    ):
+        return True, False
+    # Wrapped exceptions (e.g. urllib3 SSLEOFError inside a generic wrapper)
+    msg = str(exc or "").lower()
+    if any(
+        needle in msg
+        for needle in (
+            "unexpected_eof_while_reading",
+            "ssleoferror",
+            "remote end closed connection",
+            "connection aborted",
+            "connection reset",
+        )
+    ):
+        return True, False
+    return False, False
+
+
+def format_network_error(exc: Exception) -> str:
+    """Turn verbose urllib3/requests TLS & proxy tracebacks into concise Chinese diagnostics."""
+    raw = str(exc or "")
+    low = raw.lower()
+    if isinstance(exc, requests.exceptions.SSLError) or "ssleoferror" in low or "unexpected_eof_while_reading" in low:
+        tag = "SSLEOFError" if ("eof" in low) else "SSLError"
+        return f"TLS/代理握手中断，请检查代理节点稳定性或切换节点 ({tag})"
+    if isinstance(exc, requests.exceptions.ProxyError) or "proxyerror" in low:
+        return "代理连接失败，请检查本地代理软件是否运行及 HTTPS_PROXY 配置 (ProxyError)"
+    if isinstance(
+        exc,
+        (
+            requests.exceptions.ReadTimeout,
+            requests.exceptions.ConnectTimeout,
+            requests.exceptions.Timeout,
+        ),
+    ) or "timed out" in low:
+        return "连接 Google Colab 超时，请检查代理延迟或稍后刷新 (Timeout)"
+    if isinstance(exc, requests.exceptions.ConnectionError):
+        return "网络连接中断，请检查代理或网络状态 (ConnectionError)"
+    return raw or type(exc).__name__
+
+
+def fetch_raw_ccu_info(
+    session: AuthorizedSession,
+    timeout: float = 8.0,
+    *,
+    creds: Optional[Credentials] = None,
+    account_id: Optional[str] = None,
+    max_retries: int = 3,
+    total_budget: float = 15.0,
+) -> dict[str, Any]:
+    """Fetch Colab CCU balance/burn rate with Keep-Alive reuse and bounded retry on TLS/proxy drops."""
     env = Prod()
     url = urljoin(env.domain, f"{TUN_ENDPOINT}/ccu-info")
-    resp = session.get(
-        url,
-        params={"authuser": "0"},
-        headers={
-            ACCEPT_JSON_HEADER["key"]: ACCEPT_JSON_HEADER["value"],
-            COLAB_CLIENT_AGENT_HEADER["key"]: COLAB_CLIENT_AGENT_HEADER["value"],
-        },
-        timeout=timeout,
-    )
-    if not resp.ok:
-        raise RuntimeError(f"HTTP {resp.status_code}: {resp.reason}")
-    text = resp.text
-    if text.startswith(XSSI_PREFIX):
-        text = text[len(XSSI_PREFIX) :]
-    return json.loads(text)
+    headers = {
+        ACCEPT_JSON_HEADER["key"]: ACCEPT_JSON_HEADER["value"],
+        COLAB_CLIENT_AGENT_HEADER["key"]: COLAB_CLIENT_AGENT_HEADER["value"],
+    }
+    cur_session = session
+    deadline = time.monotonic() + max(2.0, float(total_budget))
+    retries_allowed = max(0, int(max_retries))
+    backoffs = (0.35, 0.75, 1.35)
+    timeout_retries_used = 0
+    attempt = 0
+
+    while True:
+        remaining = deadline - time.monotonic()
+        if attempt > 0 and remaining <= 0.5:
+            break
+        read_to = min(float(timeout), max(2.0, remaining))
+        connect_to = min(4.0, read_to)
+        try:
+            resp = cur_session.get(
+                url,
+                params={"authuser": "0"},
+                headers=headers,
+                timeout=(connect_to, read_to),
+            )
+            if not resp.ok:
+                raise RuntimeError(f"HTTP {resp.status_code}: {resp.reason}")
+            text = resp.text
+            if text.startswith(XSSI_PREFIX):
+                text = text[len(XSSI_PREFIX) :]
+            return json.loads(text)
+        except Exception as exc:
+            is_retryable, is_timeout = _is_transient_transport_error(exc)
+            if not is_retryable or attempt >= retries_allowed:
+                raise
+            if is_timeout:
+                if timeout_retries_used >= 1:
+                    raise
+                timeout_retries_used += 1
+
+            delay = backoffs[min(attempt, len(backoffs) - 1)]
+            if time.monotonic() + delay + 1.5 >= deadline:
+                raise
+
+            logger.debug(
+                "Transient error fetching ccu-info (attempt %d/%d), rotating session: %s",
+                attempt + 1,
+                retries_allowed + 1,
+                exc,
+            )
+            attempt += 1
+            time.sleep(delay)
+            if creds is not None:
+                cur_session = _get_or_create_session(
+                    creds, account_id=account_id, force_new=True
+                )
+            elif account_id:
+                invalidate_session_pool(account_id)
+
+    raise RuntimeError("连接 Google Colab 超时 (Timeout)")
 
 
-def create_colab_client(creds: Credentials) -> tuple[AuthorizedSession, Client]:
-    session = AuthorizedSession(creds)
+def list_assignments_with_retry(
+    client: Client,
+    *,
+    creds: Optional[Credentials] = None,
+    account_id: Optional[str] = None,
+    max_retries: int = 2,
+    total_budget: float = 15.0,
+) -> list[Any]:
+    """Read-only list_assignments() wrapper with session rotation on transient TLS/proxy drops."""
+    cur_client = client
+    deadline = time.monotonic() + max(2.0, float(total_budget))
+    retries_allowed = max(0, int(max_retries))
+    backoffs = (0.35, 0.85)
+    timeout_retries_used = 0
+    attempt = 0
+
+    while True:
+        try:
+            return cur_client.list_assignments()
+        except Exception as exc:
+            is_retryable, is_timeout = _is_transient_transport_error(exc)
+            if not is_retryable or attempt >= retries_allowed:
+                raise
+            if is_timeout:
+                if timeout_retries_used >= 1:
+                    raise
+                timeout_retries_used += 1
+            delay = backoffs[min(attempt, len(backoffs) - 1)]
+            if time.monotonic() + delay + 1.5 >= deadline:
+                raise
+            logger.debug(
+                "Transient error listing assignments (attempt %d/%d), rotating session: %s",
+                attempt + 1,
+                retries_allowed + 1,
+                exc,
+            )
+            attempt += 1
+            time.sleep(delay)
+            if creds is not None:
+                fresh_sess = _get_or_create_session(
+                    creds, account_id=account_id, force_new=True
+                )
+                cur_client = Client(Prod(), fresh_sess)
+            elif account_id:
+                invalidate_session_pool(account_id)
+
+
+def create_colab_client(
+    creds: Credentials, account_id: Optional[str] = None
+) -> tuple[AuthorizedSession, Client]:
+    session = _get_or_create_session(creds, account_id=account_id)
     return session, Client(Prod(), session)
 
 
@@ -377,6 +588,7 @@ def complete_oauth_flow(code: str, label: str = "") -> dict[str, Any]:
     email = get_user_email(creds) or f"account-{uuid.uuid4().hex[:6]}"
     aid = normalize_account_id(email)
     _write_account_token(aid, creds.to_json())
+    invalidate_session_pool(aid)
     _remove_legacy_token()
 
     explicit_label = (label or "").strip()[:MAX_ACCOUNT_LABEL_LEN] or pending_lbl
@@ -472,7 +684,9 @@ def sign_out(account: str = "") -> tuple[Optional[str], Optional[str]]:
     _, (removed_id, next_active) = update_settings(_mutate)
     if removed_id:
         _delete_account_token(removed_id)
+        invalidate_session_pool(removed_id)
     else:
+        invalidate_session_pool(None)
         try:
             keyring.delete_password(KEYRING_SERVICE_NAME, KEYRING_USERNAME)
         except Exception:

@@ -11,7 +11,7 @@
 
 <p>
   <a href="https://github.com/wanwandegit/antigravity-colab-monitor/tags">
-    <img src="https://img.shields.io/badge/version-v0.7.1-f9ab00?style=flat-square" alt="Version" />
+    <img src="https://img.shields.io/badge/version-v0.8.0-f9ab00?style=flat-square" alt="Version" />
   </a>
   <a href="https://antigravity.google/">
     <img src="https://img.shields.io/badge/Antigravity-Plugin%20%2B%20MCP%20App-4285f4?style=flat-square&logo=google&logoColor=white" alt="Antigravity Plugin" />
@@ -57,8 +57,8 @@
 | 💰 **算力与 90 天过期透明** | 实时追踪计算单元余额与每小时消耗速率，按官方**自然月同号发放 + 每批 90 天 FIFO 滚动过期**规则在余额旁标出最近到期额度，支持自定义任意每月 CU 额度与三层动态机型计费 |
 | 📊 **真实显存与硬件探针** | 建机预热自动探测真实 GPU 型号、显存占用（GB / 利用率 / 温度）、系统内存、vCPU、`/content` 磁盘及 Python / CUDA / PyTorch 版本 |
 | 🛡️ **闲置防忘关机与低余额预警** | 实时追踪实例空闲时长，超时自动在顶部与卡片高亮提醒并支持一键停机；支持自定义低余额预警阈值，并内置 `rules/AGENTS.md` 成本守卫规则 |
-| 📂 **直连控制台、历史与云端文件浏览** | 内置控制台支持代码执行、图表内联预览、持久化执行历史（可配保留条数一键回填）与轻量云端 `/content` 文件浏览器（进目录、复制路径、删除文件） |
-| 🔔 **轻量设置与更新提醒** | 右上角 `⚙️` 集中管理刷新间隔、默认机型、发放周期与额度、预警阈值、历史条数与 `https://` 费率源；后台静默检测 GitHub 新版本并在右下角优雅弹窗提示 |
+| 📂 **直连控制台、Google Drive 挂载与文件浏览** | 内置控制台支持代码执行、图表内联预览与持久化历史；支持 Google 官方协议一键挂载 Google Drive（`/content/drive/MyDrive`，零第三方依赖、聊天与面板双向可用）及内置云端文件浏览器（浏览/上传/下载/删除） |
+| 🌐 **代理抗断连与轻量更新提醒** | 按账号复用 Keep-Alive 连接池 + 只读接口预算封顶重试与中文 TLS/代理诊断，显著减少偶发 `SSLEOFError`；右上角 `⚙️` 集中管理各项偏好与 GitHub 新版本提醒 |
 
 ---
 
@@ -177,7 +177,7 @@ uv --directory ~/.gemini/config/plugins/colab-monitor/server sync
 ## 🧰 内置 MCP 工具一览
 
 <details open>
-<summary><b>点击展开 / 收起全部 17 个面向 Agent 的 MCP 工具</b>（另含 4 个仅面板前端调用的内部 `app_*` 工具）</summary>
+<summary><b>点击展开 / 收起全部 18 个面向 Agent 的 MCP 工具</b>（另含 4 个仅面板前端调用的内部 `app_*` 工具）</summary>
 
 | 分类 | 工具名称 | 功能说明 |
 | :--- | :--- | :--- |
@@ -188,7 +188,8 @@ uv --directory ~/.gemini/config/plugins/colab-monitor/server sync
 | | `run_colab_shell` | 在 Colab VM 上直接执行 Bash 命令并返回退出码与输出 |
 | | `run_colab_notebook` | 逐 Cell 在 Colab 运行本地 `.ipynb` 并把输出与图表写回原文件 |
 | | `install_colab_packages` | 在云端 VM 安装依赖包（支持包名列表或本地 `requirements.txt`） |
-| **📁 文件同步** | `colab_list_files` | 列出 `/content` 或任意远程目录文件 |
+| **📁 文件与云盘** | `mount_colab_drive` | 使用 Colab 官方 `credentials-propagation` 协议将 Google Drive 挂载至 `/content/drive/MyDrive`（`start` / `confirm` / `status` / `cancel`，聊天与面板双向可用） |
+| | `colab_list_files` | 列出 `/content` 或 `/content/drive/MyDrive` 等任意远程目录文件 |
 | | `colab_upload_file` | 上传本地单文件或整个文件夹（自动打包解压）到云端 |
 | | `colab_download_file` | 将云端文件或目录下载到本地 |
 | | `colab_delete_file` | 删除云端文件 |
@@ -241,8 +242,8 @@ uv --directory server run python server.py --data-dir /tmp/colab-monitor-dev
 
 **Colab Monitor** is a standalone **Antigravity Plugin + MCP App** for Google Colab (dashboard UI in Chinese) — **no VS Code required, no manual server creation needed**:
 
-- **Direct Execution & File Explorer**: Run inline Python/IPython, `.py` scripts, Bash commands, and `.ipynb` notebooks directly over Google Colab's Jupyter Kernel WebSocket, with persistent kernel state, configurable execution history, a built-in `/content` cloud file browser, file/folder sync, and optional one-shot `auto_stop=True`.
-- **Live Hardware, Alerts & Billing Workbench**: Track Compute Units balance, monthly same-day grants with custom CU amounts, 90-day FIFO soonest-expiring units, idle-runtime & low-balance alerts, hourly burn rate, auto/manual-refreshed per-model `CU/hr` pricing (with live self-calibration), real-time GPU VRAM / RAM / Disk telemetry, plus a Settings drawer and background GitHub update notifications.
+- **Direct Execution, Official Drive Mount & File Explorer**: Run inline Python/IPython, `.py` scripts, Bash commands, and `.ipynb` notebooks directly over Google Colab's Jupyter Kernel WebSocket, mount Google Drive via Colab's official `credentials-propagation` protocol (`mount_colab_drive`), browse/upload/download `/content` and `/content/drive/MyDrive` files, and use optional one-shot `auto_stop=True`.
+- **Network Resilience & Live Telemetry**: Per-account Keep-Alive session pooling with bounded read-only retries and clear TLS/proxy diagnostics, alongside real-time GPU VRAM / RAM / Disk telemetry, 90-day FIFO expiring units, idle & low-balance alerts, auto/manual-refreshed per-model `CU/hr` pricing, and background GitHub update notifications.
 - **Multi-Account & Cross-Account Safety**: Manage and switch between multiple Google accounts stored securely in isolated OS keyring slots (with custom aliases, per-account renewal schedules, and isolated kernel sessions), plus background burn-rate alerts whenever a non-active account has a running VM.
 - **Zero-Build Install** (requires [`uv`](https://docs.astral.sh/uv/)):
   ```bash

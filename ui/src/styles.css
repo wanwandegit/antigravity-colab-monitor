@@ -1947,3 +1947,38 @@ html, body {
 .other-burn-banner {
   margin-bottom: 10px;
 }
+
+.tag-drive-mounted {
+  background: rgba(24, 128, 56, 0.12);
+  color: #188038;
+  border-color: rgba(24, 128, 56, 0.35);
+}
+
+.drive-mount-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 9px 11px;
+  margin-top: 8px;
+  border-radius: 9px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-border);
+}
+
+.drive-mount-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-primary);
+  flex: 1;
+  min-width: 200px;
+}
+
+.drive-mount-text span {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}

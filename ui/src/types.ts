@@ -79,6 +79,20 @@ export interface RuntimeSpecs {
   probed_at?: string | null;
 }
 
+export interface DriveMountJobInfo {
+  job_id: string;
+  endpoint: string;
+  session: string;
+  account_id: string;
+  account_email: string;
+  mount_path: string;
+  status: "starting" | "awaiting_auth" | "mounting" | "mounted" | "error" | "cancelled";
+  auth_url: string | null;
+  message: string;
+  error: string | null;
+  finished: boolean;
+}
+
 export interface AssignmentItem {
   endpoint: string;
   name: string | null;
@@ -98,6 +112,8 @@ export interface AssignmentItem {
   rate_source?: "live" | "remote" | "bundled" | "unknown";
   idle_minutes?: number | null;
   is_idle_alert?: boolean;
+  drive_mounted?: string | null;
+  drive_mount_job?: DriveMountJobInfo | null;
 }
 
 export interface PreferencesInfo {
@@ -287,6 +303,8 @@ export interface AppState {
   stoppingEndpoint: string | null;
   restartingEndpoint: string | null;
   probingEndpoint: string | null;
+  driveMountBusyEndpoint: string | null;
+  driveMountJobs: Record<string, DriveMountJobInfo>;
   copiedKey: string | null;
   copyTimer: number | null;
 

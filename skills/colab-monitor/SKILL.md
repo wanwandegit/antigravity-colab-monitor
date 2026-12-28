@@ -30,7 +30,8 @@ Use the `colab-monitor` MCP server tools directly for **all** Google Colab tasks
 - `run_colab_notebook(notebook_path, session="", accelerator="", high_mem=False, auto_create=True, auto_stop=False, in_place=True, output_path="", cell_indices=None, stop_on_error=True, timeout=300, save_images_dir="")`: Executes a local `.ipynb` notebook cell-by-cell on Colab and writes outputs back to the `.ipynb` file.
 - `install_colab_packages(packages, requirements_file="", session="", accelerator="", high_mem=False, auto_create=True, timeout=300)`: Installs Python packages on the Colab VM (prefers `uv`, falls back to `pip`).
 
-### Direct File Transfer (No VS Code Needed)
+### Direct File Transfer & Google Drive (No VS Code Needed)
+- `mount_colab_drive(action="start", session="", job_id="", mount_path="/content/drive", account="")`: Mounts Google Drive on an active Colab VM using Google's official `credentials-propagation` flow (never run raw `drive.mount()` via `run_colab_code`, which hangs waiting for credentials). Call `action="start"` first; if it returns `status="awaiting_auth"` with `auth_url` and `job_id`, share the `auth_url` with the user to click Allow for their matching Google account, and once they confirm, call `mount_colab_drive(action="confirm", job_id="<job_id>")` to complete mounting `/content/drive/MyDrive`.
 - `colab_list_files(path="/content", session="")`: Lists files and directories on the Colab VM.
 - `colab_upload_file(local_path, remote_path="", session="", accelerator="", high_mem=False, auto_create=True)`: Uploads a local file OR entire local folder (auto-zipped & extracted) to Colab.
 - `colab_download_file(remote_path, local_path, session="")`: Downloads a remote file OR remote folder from Colab to local disk.
