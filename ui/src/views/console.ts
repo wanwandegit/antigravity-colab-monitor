@@ -77,6 +77,13 @@ function renderConsoleOutput(): string {
           ${r?.auto_created ? `<span class="tag">已自动建机</span>` : ""}
         </div>
         <div class="controls">
+          <button
+            id="btn-jump-bottom"
+            type="button"
+            class="link-btn"
+            ${state.consolePinBottom ? "hidden" : ""}
+            title="滚动到最新输出并恢复自动跟随底部"
+          >回到底部</button>
           ${
             !isRunning && r
               ? `<button id="btn-copy-output" class="link-btn">${state.copiedKey === "console_out" ? "已复制" : "复制"}</button>

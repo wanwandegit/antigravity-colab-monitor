@@ -334,6 +334,8 @@ export interface AppState {
   lastExecResult: ExecResult | null;
   lastExecError: string | null;
   showConsoleHistory: boolean;
+  consolePinBottom: boolean;
+  consoleScrollTop: number | null;
 
   showFileBrowser: boolean;
   filesPath: string;

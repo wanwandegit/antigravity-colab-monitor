@@ -27,7 +27,7 @@ import { renderOnboarding } from "./views/onboarding.js";
 import { renderOverviewTab } from "./views/overview.js";
 import { renderSettingsPanel, renderUpdatePopup } from "./views/settings.js";
 
-const app = new App({ name: "Colab Monitor", version: "0.8.0" }, {});
+const app = new App({ name: "Colab Monitor", version: "0.8.1" }, {});
 
 function showToast(msg: string, type: "info" | "error" | "success" = "info") {
   state.toastMessage = msg;
@@ -130,6 +130,29 @@ function openSettingsDrawer() {
   render();
 }
 
+function shouldSkipSilentRender(): boolean {
+  if (!state.currentSnapshot?.cloud.authenticated) return false;
+  return (
+    isUserTyping() ||
+    state.showSettings ||
+    state.showAccountDrawer ||
+    (state.activeTab === "console" && !state.toastMessage)
+  );
+}
+
+function updateSyncTimeLabel() {
+  const sub = document.getElementById("sync-time-label");
+  if (sub && state.currentSnapshot) {
+    sub.textContent = formatLocalTime(state.currentSnapshot.updated_at);
+  }
+}
+
+function syncJumpBottomButtonUI() {
+  const btn = document.getElementById("btn-jump-bottom");
+  if (!btn) return;
+  btn.hidden = state.consolePinBottom;
+}
+
 function applySnapshotFromResult(result: any, silent = false) {
   const sc = result?.structuredContent;
   const snap = sc?.snapshot || (sc?.cloud ? sc : null);
@@ -165,9 +188,8 @@ function applySnapshotFromResult(result: any, silent = false) {
     }
   }
 
-  if (silent && (isUserTyping() || state.showSettings || state.showAccountDrawer)) {
-    const sub = document.getElementById("sync-time-label");
-    if (sub) sub.textContent = formatLocalTime(state.currentSnapshot.updated_at);
+  if (silent && shouldSkipSilentRender()) {
+    updateSyncTimeLabel();
     return;
   }
   render();
@@ -193,7 +215,11 @@ async function refreshNow(silent = false) {
     }
   } finally {
     state.isRefreshing = false;
-    if (!(silent && isUserTyping())) render();
+    if (silent && shouldSkipSilentRender()) {
+      updateSyncTimeLabel();
+    } else {
+      render();
+    }
   }
 }
 
@@ -841,10 +867,13 @@ async function pollConsoleJob(jobId: string) {
     const metaEl = document.getElementById("console-live-meta");
     if (preEl && metaEl && prevStatus === state.consoleJobStatus && state.lastExecResult) {
       const nextText = buildCombinedOutput(state.lastExecResult);
-      const nearBottom =
-        preEl.scrollHeight - preEl.scrollTop - preEl.clientHeight < 40;
+      const prevTop = preEl.scrollTop;
       preEl.textContent = nextText;
-      if (nearBottom) preEl.scrollTop = preEl.scrollHeight;
+      if (state.consolePinBottom) {
+        preEl.scrollTop = preEl.scrollHeight;
+      } else {
+        preEl.scrollTop = prevTop;
+      }
       metaEl.textContent = `${state.lastExecResult.session || "初始化中"} · ${state.consoleJobElapsed.toFixed(1)}s`;
     } else {
       render();
@@ -896,6 +925,8 @@ async function handleRunConsoleCode() {
   state.consoleJobElapsed = 0;
   state.lastExecError = null;
   state.lastExecResult = null;
+  state.consolePinBottom = true;
+  state.consoleScrollTop = null;
   render();
 
   try {
@@ -1143,6 +1174,13 @@ function render() {
   const root = document.getElementById("app");
   if (!root) return;
 
+  // Preserve console output scroll state across full re-renders
+  const prevPre = document.getElementById("console-live-pre");
+  const prevPreScrollTop = prevPre ? prevPre.scrollTop : state.consoleScrollTop;
+  if (prevPre && !state.consolePinBottom) {
+    state.consoleScrollTop = prevPre.scrollTop;
+  }
+
   const snap = state.currentSnapshot;
   const auth = Boolean(snap?.cloud.authenticated);
   const rate = snap?.cloud.usage?.rate_hourly ?? 0;
@@ -1257,6 +1295,16 @@ function render() {
   `;
 
   bindEvents();
+
+  const nextPre = document.getElementById("console-live-pre");
+  if (nextPre) {
+    if (state.consolePinBottom) {
+      nextPre.scrollTop = nextPre.scrollHeight;
+      state.consoleScrollTop = nextPre.scrollTop;
+    } else if (prevPreScrollTop !== null) {
+      nextPre.scrollTop = prevPreScrollTop;
+    }
+  }
 }
 
 function bindEvents() {
@@ -1749,9 +1797,36 @@ function bindEvents() {
   document.getElementById("btn-interrupt-console")?.addEventListener("click", () => {
     void handleInterruptConsole();
   });
+  document.getElementById("btn-jump-bottom")?.addEventListener("click", () => {
+    state.consolePinBottom = true;
+    const preEl = document.getElementById("console-live-pre");
+    if (preEl) {
+      preEl.scrollTop = preEl.scrollHeight;
+      state.consoleScrollTop = preEl.scrollTop;
+    }
+    syncJumpBottomButtonUI();
+  });
+  document.getElementById("console-live-pre")?.addEventListener("scroll", (e) => {
+    const el = e.currentTarget as HTMLElement;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (distFromBottom > 40) {
+      state.consoleScrollTop = el.scrollTop;
+      if (state.consolePinBottom) {
+        state.consolePinBottom = false;
+        syncJumpBottomButtonUI();
+      }
+    } else if (distFromBottom <= 24) {
+      if (!state.consolePinBottom) {
+        state.consolePinBottom = true;
+        syncJumpBottomButtonUI();
+      }
+    }
+  });
   document.getElementById("btn-clear-output")?.addEventListener("click", () => {
     state.lastExecResult = null;
     state.lastExecError = null;
+    state.consolePinBottom = true;
+    state.consoleScrollTop = null;
     render();
   });
   document.getElementById("btn-copy-output")?.addEventListener("click", () => {

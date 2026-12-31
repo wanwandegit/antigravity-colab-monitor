@@ -85,6 +85,8 @@ export const state: AppState = {
   lastExecResult: null,
   lastExecError: null,
   showConsoleHistory: true,
+  consolePinBottom: true,
+  consoleScrollTop: null,
 
   showFileBrowser: false,
   filesPath: "/content",
