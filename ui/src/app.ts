@@ -27,17 +27,51 @@ import { renderOnboarding } from "./views/onboarding.js";
 import { renderOverviewTab } from "./views/overview.js";
 import { renderSettingsPanel, renderUpdatePopup } from "./views/settings.js";
 
-const app = new App({ name: "Colab Monitor", version: "0.8.1" }, {});
+const app = new App({ name: "Colab Monitor", version: "0.8.2" }, {});
+
+function renderToast() {
+  const host = document.getElementById("toast-root");
+  if (!host) return;
+  if (!state.toastMessage) {
+    host.innerHTML = "";
+    return;
+  }
+  const role = state.toastType === "error" ? "alert" : "status";
+  host.innerHTML = `
+    <div class="toast toast-${state.toastType}" role="${role}">
+      <span class="toast-text">${escapeHtml(state.toastMessage)}</span>
+      <button type="button" id="btn-close-toast" class="toast-close" title="关闭提示" aria-label="关闭提示">${ICONS.close}</button>
+    </div>
+  `;
+  document.getElementById("btn-close-toast")?.addEventListener("click", () => {
+    dismissToast();
+  });
+}
+
+function dismissToast() {
+  if (state.toastTimer !== null) {
+    window.clearTimeout(state.toastTimer);
+    state.toastTimer = null;
+  }
+  state.toastMessage = null;
+  renderToast();
+}
 
 function showToast(msg: string, type: "info" | "error" | "success" = "info") {
   state.toastMessage = msg;
   state.toastType = type;
-  if (state.toastTimer !== null) window.clearTimeout(state.toastTimer);
-  state.toastTimer = window.setTimeout(() => {
-    state.toastMessage = null;
-    render();
-  }, 5500);
-  render();
+  if (state.toastTimer !== null) {
+    window.clearTimeout(state.toastTimer);
+    state.toastTimer = null;
+  }
+  if (type !== "error") {
+    state.toastTimer = window.setTimeout(() => {
+      state.toastTimer = null;
+      state.toastMessage = null;
+      renderToast();
+    }, 5000);
+  }
+  renderToast();
 }
 
 async function copyText(text: string, key: string) {
@@ -136,7 +170,7 @@ function shouldSkipSilentRender(): boolean {
     isUserTyping() ||
     state.showSettings ||
     state.showAccountDrawer ||
-    (state.activeTab === "console" && !state.toastMessage)
+    state.activeTab === "console"
   );
 }
 
@@ -1283,17 +1317,12 @@ function render() {
           : ""
       }
 
-      ${
-        state.toastMessage
-          ? `<div class="toast toast-${state.toastType}">${escapeHtml(state.toastMessage)}</div>`
-          : ""
-      }
-
       ${bodyHtml}
     </div>
     ${renderUpdatePopup(snap)}
   `;
 
+  renderToast();
   bindEvents();
 
   const nextPre = document.getElementById("console-live-pre");

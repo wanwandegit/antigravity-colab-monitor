@@ -172,7 +172,7 @@ export function renderSettingsPanel(snap: Snapshot): string {
         <div class="card-head">
           <div class="item-top">
             <span class="settings-group-title">版本与更新</span>
-            <span class="tag">v${escapeHtml(upd?.current_version || "0.8.1")}</span>
+            <span class="tag">v${escapeHtml(upd?.current_version || "0.8.2")}</span>
             ${updateStatusHtml}
           </div>
           <button id="btn-check-update" class="btn btn-secondary btn-sm" ${state.checkingUpdate ? "disabled" : ""}>
